@@ -20,6 +20,8 @@
 - **Niente trasmissioni sul CAN dell'auto senza conferma dell'utente.** Il default è listen-only.
   Il modo normale e `slcan tx` si attivano solo con un comando esplicito.
 - Gli ID di Montefoschi (Doblò 263) vanno confermati con uno sniff sulla Panda prima di usarli in TX.
+- **La Panda dell'utente non ha mai avuto il Blue&Me**: il nodo 0x4021 va attivato nel body computer
+  con MultiECUScan (PROXI). Prima di cambiare la configurazione, salvare quella originale.
 - `bt_audio.c` e `audio_out.c` vengono da `deddy2101/dummyEarPods` (`fw-bt`), un progetto provato
   dall'utente: mantenere lo stesso pattern (callback → coda → task di lavoro).
 
