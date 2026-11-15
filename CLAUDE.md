@@ -2,7 +2,7 @@
 
 - Rispondere all'utente **in italiano**.
 - Contesto, fonti e protocollo: `docs/handoff.md`. Hardware e collegamenti: `docs/hardware.md`.
-- Remote: `https://github.com/deddy2101/b-me_ESP32.git`.
+- Remote: `git@github.com:deddy2101/b-me_ESP32.git` (SSH: su HTTPS non ci sono credenziali).
 
 ## Build
 
