@@ -1,0 +1,465 @@
+#include "console.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "bt_audio.h"
+#include "can_bus.h"
+#include "driver/uart.h"
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "monitor.h"
+#include "pins.h"
+#include "settings.h"
+#include "slcan.h"
+#include "ui.h"
+#include "wm8960.h"
+
+#define CONSOLE_LINE_MAX 128
+
+// ---------------------------------------------------------------- utilità
+
+static void restart_can(void)
+{
+    settings_t *c = settings();
+    can_bus_start(c->bus, c->bitrate, c->listen_only);
+}
+
+static bool parse_bitrate(const char *s, uint32_t *out)
+{
+    char *end;
+    double v = strtod(s, &end);
+    if (end == s || v <= 0) {
+        return false;
+    }
+    if (*end == 'k' || *end == 'K') {
+        v *= 1000;
+    } else if (*end == 'm' || *end == 'M') {
+        v *= 1000000;
+    }
+    uint32_t r = (uint32_t)(v + 0.5);
+    if (r == 83300 || r == 83330) r = 83333;
+    if (r == 33300 || r == 33330) r = 33333;
+    *out = r;
+    return can_bus_bitrate_supported(r);
+}
+
+static bool parse_hex_u32(const char *s, uint32_t *out)
+{
+    if (!s || !*s) {
+        return false;
+    }
+    char *end;
+    unsigned long v = strtoul(s, &end, 16);
+    if (*end) {
+        return false;
+    }
+    *out = v;
+    return true;
+}
+
+static const char *state_name(twai_state_t st)
+{
+    switch (st) {
+    case TWAI_STATE_RUNNING:    return "running";
+    case TWAI_STATE_BUS_OFF:    return "BUS-OFF";
+    case TWAI_STATE_RECOVERING: return "recovering";
+    default:                    return "fermo";
+    }
+}
+
+static const char *log_name(uint8_t m)
+{
+    return m == LOG_ALL ? "all" : m == LOG_CHANGES ? "changes" : "off";
+}
+
+// ---------------------------------------------------------------- comandi
+
+static void cmd_help(void)
+{
+    ui_printf(
+        "# --- comandi (le impostazioni si salvano da sole) ---\n"
+        "#  status                 stato bus, contatori, impostazioni\n"
+        "#  bus b|c                B-CAN carrozzeria (TJA1055) / C-CAN motore (SN65HVD230)\n"
+        "#  bitrate 50k|125k|500k  33.3k 50k 83.3k 100k 125k 250k 500k 800k 1M\n"
+        "#  auto [ms]              trova il bitrate (solo ascolto, default 700 ms per prova)\n"
+        "#  start | stop           avvia/ferma il CAN\n"
+        "#  listen                 solo ascolto (default, non trasmette niente)\n"
+        "#  normal                 modo normale: manda ACK e permette 'send'\n"
+        "#  log all|changes|off    tutti i frame / solo se i dati cambiano / nessuno\n"
+        "#  filter <id> [mask]     log solo di questi ID (hex), 'filter off' per togliere\n"
+        "#  ids [clear]            tabella degli ID visti (conteggio, periodo, byte che cambiano)\n"
+        "#  mark [testo]           riga di riferimento nel log (\"premuto MEDIA\")\n"
+        "#  send <id> <dati hex>   es. send 0A394021 0011223344 (solo modo normal)\n"
+        "#  bt                     stato Bluetooth e brano\n"
+        "#  bt play|pause|next|prev|forget|quiet|verbose\n"
+        "#  codec                  stato del WM8960\n"
+        "#  codec vol <dB>         uscita verso la radio, da -73 a +6 (0 = circa 1 Vrms)\n"
+        "#  codec spk on|off [dB]  cassa del banco\n"
+        "#  codec mic on|off [boost] [pga]  microfono (boost 0/13/20/29, pga -17..30 dB)\n"
+        "#  slcan                  passa al protocollo slcan (per slcand); '!' + Invio per tornare\n"
+        "#  slcan tx on|off        in slcan, permette di trasmettere (default off)\n"
+        "#  autostart on|off       avvia il CAN all'accensione\n"
+        "#  reboot\n");
+}
+
+static void cmd_status(void)
+{
+    can_stats_t st;
+    can_bus_get_stats(&st);
+    settings_t *c = settings();
+    ui_printf("# bus impostato: %s %lu bit/s %s, log %s, autostart %s\n", can_bus_name(c->bus),
+              (unsigned long)c->bitrate, c->listen_only ? "listen-only" : "NORMALE", log_name(c->log_mode),
+              c->can_autostart ? "on" : "off");
+    if (st.running) {
+        ui_printf("# CAN %s: %s %lu bit/s, rx %lu, persi coda %lu fifo %lu, errori bus %lu, TEC %lu REC %lu, tx falliti %lu\n",
+                  state_name(st.state), can_bus_name(st.bus), (unsigned long)st.bitrate, (unsigned long)st.rx_frames,
+                  (unsigned long)st.rx_missed, (unsigned long)st.rx_overrun, (unsigned long)st.bus_errors,
+                  (unsigned long)st.tec, (unsigned long)st.rec, (unsigned long)st.tx_failed);
+    } else {
+        ui_printf("# CAN fermo\n");
+    }
+    if (st.err_n >= 0) {
+        ui_printf("# TJA1055 ERR_N = %d%s\n", st.err_n,
+                  st.err_n == 0 && st.running && st.bus == BUS_B ? "  (guasto linea segnalato)" : "");
+    }
+    uint32_t fid, fmask;
+    if (monitor_get_filter(&fid, &fmask)) {
+        ui_printf("# filtro: id %08lX mask %08lX\n", (unsigned long)fid, (unsigned long)fmask);
+    }
+    ui_printf("# slcan tx %s, heap libero %lu\n", c->slcan_tx ? "on" : "off", (unsigned long)esp_get_free_heap_size());
+}
+
+static void cmd_auto(const char *arg)
+{
+    uint32_t ms = arg ? (uint32_t)atoi(arg) : 700;
+    if (ms < 100) ms = 100;
+    if (ms > 5000) ms = 5000;
+    settings_t *c = settings();
+    ui_printf("# autobaud su %s, %lu ms per bitrate, solo ascolto...\n", can_bus_name(c->bus), (unsigned long)ms);
+    can_probe_t probes[16];
+    size_t n = 0;
+    uint32_t best = can_bus_autobaud(c->bus, ms, probes, 16, &n);
+    for (size_t i = 0; i < n; i++) {
+        ui_printf("#  %7lu bit/s: %5lu frame, %5lu errori\n", (unsigned long)probes[i].bitrate,
+                  (unsigned long)probes[i].frames, (unsigned long)probes[i].errors);
+    }
+    if (best) {
+        ui_printf("# bitrate trovato: %lu bit/s (salvato)\n", (unsigned long)best);
+        c->bitrate = best;
+        settings_save();
+    } else {
+        ui_printf("# nessun traffico valido: quadro acceso? fili H/L invertiti? transceiver giusto per il bus?\n");
+    }
+    restart_can();
+}
+
+static void cmd_send(char *id_s, char *data_s)
+{
+    uint32_t id;
+    if (!parse_hex_u32(id_s, &id) || id > 0x1FFFFFFF) {
+        ui_printf("# ID non valido\n");
+        return;
+    }
+    twai_message_t m = {0};
+    m.identifier = id;
+    m.extd = strlen(id_s) > 3 || id > 0x7FF;
+    size_t len = data_s ? strlen(data_s) : 0;
+    if (len % 2 || len > 16) {
+        ui_printf("# dati: da 0 a 8 byte in hex, senza spazi\n");
+        return;
+    }
+    for (size_t i = 0; i < len / 2; i++) {
+        char b[3] = {data_s[i * 2], data_s[i * 2 + 1], 0};
+        uint32_t v;
+        if (!parse_hex_u32(b, &v)) {
+            ui_printf("# dati non validi\n");
+            return;
+        }
+        m.data[i] = v;
+    }
+    m.data_length_code = len / 2;
+    esp_err_t err = can_bus_send(&m);
+    if (err == ESP_ERR_NOT_ALLOWED) {
+        ui_printf("# in listen-only non si trasmette: prima 'normal'\n");
+    } else if (err != ESP_OK) {
+        ui_printf("# invio fallito: %s\n", esp_err_to_name(err));
+    } else {
+        ui_printf("# inviato\n");
+    }
+}
+
+static void cmd_bt(const char *arg)
+{
+    if (!arg) {
+        bt_track_t t;
+        bt_audio_get(&t);
+        if (!t.connected) {
+            ui_printf("[bt] nessun telefono collegato\n");
+            return;
+        }
+        ui_printf("[bt] %s, audio %s, %lu Hz\n", t.peer_name[0] ? t.peer_name : "telefono",
+                  t.streaming ? "in corso" : "fermo", (unsigned long)t.sample_rate);
+        ui_printf("[bt] %s - %s (%s)\n", t.artist, t.title, t.album);
+        if (t.pos_ms != BT_POS_UNKNOWN && t.duration_ms != BT_POS_UNKNOWN) {
+            ui_printf("[bt] %lu:%02lu / %lu:%02lu\n", (unsigned long)(t.pos_ms / 60000), (unsigned long)(t.pos_ms / 1000 % 60),
+                      (unsigned long)(t.duration_ms / 60000), (unsigned long)(t.duration_ms / 1000 % 60));
+        }
+        return;
+    }
+    esp_err_t err = ESP_OK;
+    if (!strcmp(arg, "play")) err = bt_audio_cmd(BT_CMD_PLAY);
+    else if (!strcmp(arg, "pause")) err = bt_audio_cmd(BT_CMD_PAUSE);
+    else if (!strcmp(arg, "next")) err = bt_audio_cmd(BT_CMD_NEXT);
+    else if (!strcmp(arg, "prev")) err = bt_audio_cmd(BT_CMD_PREV);
+    else if (!strcmp(arg, "forget")) { bt_audio_forget_all(); ui_printf("[bt] accoppiamenti cancellati\n"); }
+    else if (!strcmp(arg, "quiet")) bt_audio_set_verbose(false);
+    else if (!strcmp(arg, "verbose")) bt_audio_set_verbose(true);
+    else { ui_printf("# bt play|pause|next|prev|forget|quiet|verbose\n"); return; }
+    if (err != ESP_OK) {
+        ui_printf("[bt] comando non inviato: telefono non collegato\n");
+    }
+}
+
+static void cmd_codec(int argc, char **argv)
+{
+    if (!wm8960_present()) {
+        ui_printf("# WM8960 non trovato su I2C (SDA=%d SCL=%d)\n", PIN_I2C_SDA, PIN_I2C_SCL);
+        return;
+    }
+    esp_err_t err = ESP_OK;
+    if (argc >= 3 && !strcmp(argv[1], "vol")) {
+        err = wm8960_set_line_volume(atoi(argv[2]));
+    } else if (argc >= 3 && !strcmp(argv[1], "spk")) {
+        err = wm8960_set_speaker(!strcmp(argv[2], "on"), argc >= 4 ? atoi(argv[3]) : 0);
+    } else if (argc >= 3 && !strcmp(argv[1], "mic")) {
+        err = wm8960_set_mic(!strcmp(argv[2], "on"), argc >= 4 ? atoi(argv[3]) : 20, argc >= 5 ? atoi(argv[4]) : 0);
+    } else if (argc > 1) {
+        ui_printf("# codec | codec vol <dB> | codec spk on|off [dB] | codec mic on|off [boost] [pga]\n");
+        return;
+    }
+    if (err != ESP_OK) {
+        ui_printf("# errore I2C: %s\n", esp_err_to_name(err));
+    }
+    wm8960_state_t st;
+    wm8960_get_state(&st);
+    ui_printf("# WM8960: %lu Hz, linea %d dB, cassa %s (%d dB), microfono %s (boost %d, pga %d dB)\n",
+              (unsigned long)st.rate, st.line_db, st.speaker ? "on" : "off", st.speaker_db, st.mic ? "on" : "off",
+              st.mic_boost_db, st.mic_pga_db);
+}
+
+static void enter_slcan(void);
+
+static void exec_monitor(char *line)
+{
+    char *argv[6] = {0};
+    int argc = 0;
+    for (char *tok = strtok(line, " \t"); tok && argc < 6; tok = strtok(NULL, " \t")) {
+        argv[argc++] = tok;
+    }
+    if (argc == 0) {
+        return;
+    }
+    const char *cmd = argv[0];
+    settings_t *c = settings();
+
+    if (!strcmp(cmd, "help") || !strcmp(cmd, "h") || !strcmp(cmd, "?")) {
+        cmd_help();
+    } else if (!strcmp(cmd, "status") || !strcmp(cmd, "s")) {
+        cmd_status();
+    } else if (!strcmp(cmd, "bus") && argc == 2 && (argv[1][0] == 'b' || argv[1][0] == 'c')) {
+        c->bus = argv[1][0] == 'b' ? BUS_B : BUS_C;
+        if (c->bus == BUS_C && c->bitrate == 50000) {
+            c->bitrate = 500000;
+            ui_printf("# C-CAN: bitrate portato a 500k (cambialo con 'bitrate' se serve)\n");
+        } else if (c->bus == BUS_B && c->bitrate == 500000) {
+            c->bitrate = 50000;
+            ui_printf("# B-CAN: bitrate portato a 50k (verificalo con 'auto')\n");
+        }
+        settings_save();
+        monitor_clear_ids();
+        restart_can();
+    } else if (!strcmp(cmd, "bitrate") && argc == 2) {
+        uint32_t r;
+        if (!parse_bitrate(argv[1], &r)) {
+            ui_printf("# bitrate non supportato\n");
+            return;
+        }
+        c->bitrate = r;
+        settings_save();
+        restart_can();
+    } else if (!strcmp(cmd, "auto")) {
+        cmd_auto(argv[1]);
+    } else if (!strcmp(cmd, "start")) {
+        restart_can();
+    } else if (!strcmp(cmd, "stop")) {
+        can_bus_stop();
+        ui_printf("# CAN fermo\n");
+    } else if (!strcmp(cmd, "listen")) {
+        c->listen_only = true;
+        settings_save();
+        restart_can();
+    } else if (!strcmp(cmd, "normal")) {
+        ui_printf("# ATTENZIONE: in modo normale l'ESP32 partecipa al bus (ACK, error frame)\n");
+        c->listen_only = false;
+        settings_save();
+        restart_can();
+    } else if (!strcmp(cmd, "log") && argc == 2) {
+        if (!strcmp(argv[1], "all")) c->log_mode = LOG_ALL;
+        else if (!strcmp(argv[1], "changes")) c->log_mode = LOG_CHANGES;
+        else if (!strcmp(argv[1], "off")) c->log_mode = LOG_OFF;
+        else { ui_printf("# log all|changes|off\n"); return; }
+        settings_save();
+    } else if (!strcmp(cmd, "filter") && argc >= 2) {
+        uint32_t id, mask = 0x1FFFFFFF;
+        if (!strcmp(argv[1], "off")) {
+            monitor_clear_filter();
+        } else if (parse_hex_u32(argv[1], &id) && (argc < 3 || parse_hex_u32(argv[2], &mask))) {
+            monitor_set_filter(id, mask);
+        } else {
+            ui_printf("# filter <id hex> [mask hex] | filter off   es. filter 0A390000 1FFF0000\n");
+        }
+    } else if (!strcmp(cmd, "ids")) {
+        if (argc == 2 && !strcmp(argv[1], "clear")) {
+            monitor_clear_ids();
+        } else {
+            monitor_print_ids();
+        }
+    } else if (!strcmp(cmd, "mark")) {
+        // il testo è tutto quello che segue "mark"
+        char text[96] = "";
+        for (int i = 1; i < argc; i++) {
+            strlcat(text, argv[i], sizeof(text));
+            strlcat(text, " ", sizeof(text));
+        }
+        monitor_mark(text);
+    } else if (!strcmp(cmd, "send") && argc >= 2) {
+        cmd_send(argv[1], argv[2]);
+    } else if (!strcmp(cmd, "bt")) {
+        cmd_bt(argv[1]);
+    } else if (!strcmp(cmd, "codec")) {
+        cmd_codec(argc, argv);
+    } else if (!strcmp(cmd, "slcan")) {
+        if (argc == 3 && !strcmp(argv[1], "tx")) {
+            c->slcan_tx = !strcmp(argv[2], "on");
+            settings_save();
+            ui_printf("# slcan tx %s\n", c->slcan_tx ? "on" : "off");
+        } else {
+            enter_slcan();
+        }
+    } else if (!strcmp(cmd, "autostart") && argc == 2) {
+        c->can_autostart = !strcmp(argv[1], "on");
+        settings_save();
+    } else if (!strcmp(cmd, "reboot")) {
+        esp_restart();
+    } else {
+        ui_printf("# comando sconosciuto, 'help' per l'elenco\n");
+    }
+}
+
+// ---------------------------------------------------------------- modalità
+
+static void enter_monitor(bool boot)
+{
+    settings()->console_mode = CONSOLE_MONITOR;
+    if (!boot) {
+        settings_save();
+    }
+    can_bus_stop();
+    can_bus_set_rx_cb(monitor_on_frame);
+    ui_set_quiet(false);
+    ui_printf("\n# b&me ESP32 — sniffer CAN Panda 319. 'help' per i comandi.\n");
+    ui_printf("# B-CAN TX=%d RX=%d EN=%d STB=%d ERR=%d | C-CAN TX=%d RX=%d\n", PIN_BCAN_TX, PIN_BCAN_RX, PIN_BCAN_EN,
+              PIN_BCAN_STB, PIN_BCAN_ERR, PIN_CCAN_TX, PIN_CCAN_RX);
+    ui_printf("# I2S BCK=%d WS=%d DOUT=%d DIN=%d | I2C SDA=%d SCL=%d | WM8960 %s\n", PIN_I2S_BCK, PIN_I2S_WS,
+              PIN_I2S_DOUT, PIN_I2S_DIN, PIN_I2C_SDA, PIN_I2C_SCL, wm8960_present() ? "ok" : "assente");
+    if (!boot || settings()->can_autostart) {
+        restart_can();
+    }
+    cmd_status();
+}
+
+static void enter_slcan(void)
+{
+    ui_printf("# slcan: da ora la seriale parla slcan. Per tornare: '!' + Invio\n");
+    vTaskDelay(pdMS_TO_TICKS(50));
+    settings()->console_mode = CONSOLE_SLCAN;
+    settings_save();
+    can_bus_stop();
+    slcan_init();
+    can_bus_set_rx_cb(slcan_on_frame);
+    ui_set_quiet(true);
+    bt_audio_set_verbose(false);
+}
+
+// ---------------------------------------------------------------- task
+
+static void console_task(void *arg)
+{
+    char line[CONSOLE_LINE_MAX];
+    size_t len = 0;
+    char last = 0;
+    for (;;) {
+        uint8_t buf[64];
+        int n = uart_read_bytes(UART_NUM_0, buf, sizeof(buf), pdMS_TO_TICKS(20));
+        for (int i = 0; i < n; i++) {
+            char ch = (char)buf[i];
+            bool slcan = settings()->console_mode == CONSOLE_SLCAN;
+            if (ch == '\r' || ch == '\n') {
+                bool crlf = last == '\r' && ch == '\n';
+                last = ch;
+                if (slcan) {
+                    if (ch == '\n') {
+                        continue;  // slcan usa solo \r
+                    }
+                    line[len] = 0;
+                    len = 0;
+                    if (!strcmp(line, "!")) {
+                        enter_monitor(false);
+                    } else {
+                        slcan_handle_line(line);
+                    }
+                    continue;
+                }
+                if (crlf) {
+                    continue;
+                }
+                line[len] = 0;
+                len = 0;
+                ui_printf("\n");
+                exec_monitor(line);
+                continue;
+            }
+            last = ch;
+            if (!slcan && (ch == 0x08 || ch == 0x7F)) {  // backspace
+                if (len) {
+                    len--;
+                    ui_printf("\b \b");
+                }
+                continue;
+            }
+            if (len < CONSOLE_LINE_MAX - 1 && (slcan || isprint((unsigned char)ch))) {
+                line[len++] = ch;
+                if (!slcan) {
+                    ui_raw(&ch, 1);  // eco
+                }
+            }
+        }
+    }
+}
+
+void console_start(void)
+{
+    if (settings()->console_mode == CONSOLE_SLCAN) {
+        slcan_init();
+        can_bus_set_rx_cb(slcan_on_frame);
+        ui_set_quiet(true);
+        bt_audio_set_verbose(false);
+    } else {
+        enter_monitor(true);
+    }
+    xTaskCreatePinnedToCore(console_task, "console", 6144, NULL, 5, NULL, 1);
+}
