@@ -39,6 +39,9 @@ typedef struct {
 
 esp_err_t can_bus_init(void);
 void can_bus_set_rx_cb(can_rx_cb_t cb);
+// Secondo callback, chiamato prima di quello della console (monitor o slcan). Deve essere veloce:
+// gira nel task di ricezione.
+void can_bus_set_tap(can_rx_cb_t cb);
 
 esp_err_t can_bus_start(bus_id_t bus, uint32_t bitrate, bool listen_only);
 void can_bus_stop(void);

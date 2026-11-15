@@ -20,6 +20,12 @@ typedef enum {
     CONSOLE_SLCAN = 1,    // protocollo Lawicel/slcan per slcand (SocketCAN)
 } console_mode_t;
 
+typedef enum {
+    EMU_OFF = 0,  // emulatore spento
+    EMU_DRY = 1,  // prova: calcola i frame e li stampa, non trasmette
+    EMU_ON = 2,   // trasmette (serve anche il modo "normal" del CAN)
+} emu_mode_t;
+
 typedef struct {
     uint8_t bus;           // bus_id_t
     uint32_t bitrate;      // bit/s
@@ -28,6 +34,8 @@ typedef struct {
     uint8_t console_mode;  // console_mode_t
     bool slcan_tx;         // in slcan, permettere i comandi di trasmissione (t/T)
     bool can_autostart;    // avvia il CAN all'accensione (solo monitor)
+    uint8_t emu_mode;      // emu_mode_t: emulatore Blue&Me
+    bool emu_log;          // stampa i frame trasmessi dall'emulatore
 } settings_t;
 
 void settings_load(void);

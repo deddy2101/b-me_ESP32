@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bme_emu.h"
+#include "bme_ids.h"
 #include "bt_audio.h"
 #include "can_bus.h"
 #include "driver/uart.h"
@@ -102,9 +104,15 @@ static void cmd_help(void)
         "#  codec mic on|off [boost] [pga]  microfono (boost 0/13/20/29, pga -17..30 dB)\n"
         "#  slcan                  passa al protocollo slcan (per slcand); '!' + Invio per tornare\n"
         "#  slcan tx on|off        in slcan, permette di trasmettere (default off)\n"
+        "#  emu                    stato dell'emulatore Blue&Me\n"
+        "#  emu off|dry|on         spento / prova (stampa i frame, non trasmette) / trasmette (serve 'normal')\n"
+        "#  emu log on|off         stampa i frame trasmessi\n"
+        "#  emu text <testo>       testo sul quadro (max 16), 'emu menu <testo>' con le frecce, 'emu clear'\n"
         "#  autostart on|off       avvia il CAN all'accensione\n"
         "#  reboot\n");
 }
+
+static void emu_status(void);
 
 static void cmd_status(void)
 {
@@ -131,6 +139,7 @@ static void cmd_status(void)
         ui_printf("# filtro: id %08lX mask %08lX\n", (unsigned long)fid, (unsigned long)fmask);
     }
     ui_printf("# slcan tx %s, heap libero %lu\n", c->slcan_tx ? "on" : "off", (unsigned long)esp_get_free_heap_size());
+    emu_status();
 }
 
 static void cmd_auto(const char *arg)
@@ -251,6 +260,75 @@ static void cmd_codec(int argc, char **argv)
               st.mic_boost_db, st.mic_pga_db);
 }
 
+static const char *emu_name(emu_mode_t m)
+{
+    return m == EMU_ON ? "on" : m == EMU_DRY ? "prova" : "off";
+}
+
+static void emu_status(void)
+{
+    bme_emu_stats_t st;
+    bme_emu_get_stats(&st);
+    ui_printf("# emulatore Blue&Me: %s%s, bus %s, log tx %s\n", emu_name(st.mode),
+              st.mode == EMU_ON && !st.transmitting ? " (CAN in listen-only o fermo: NON trasmette)" : "",
+              st.bus_awake ? "sveglio" : "addormentato", settings()->emu_log ? "on" : "off");
+    if (st.mode == EMU_OFF) {
+        return;
+    }
+    ui_printf("#  stato: richieste %lu, risposte %lu | PROXI: richieste %lu, risposte %lu, ", (unsigned long)st.status_req,
+              (unsigned long)st.status_replies, (unsigned long)st.proxi_req, (unsigned long)st.proxi_replies);
+    if (st.proxi_known) {
+        ui_printf("dati %02X%02X%02X%02X%02X%02X\n", st.proxi[0], st.proxi[1], st.proxi[2], st.proxi[3], st.proxi[4],
+                  st.proxi[5]);
+    } else {
+        ui_printf("dati non ancora visti\n");
+    }
+    ui_printf("#  tx ok %lu, falliti %lu | radio: %s | tasti %04X\n", (unsigned long)st.tx_ok, (unsigned long)st.tx_fail,
+              st.radio_bm < 0 ? "sorgente mai vista" : st.radio_bm ? "sorgente Blue&Me" : "altra sorgente",
+              st.last_buttons);
+}
+
+static void cmd_emu(int argc, char **argv)
+{
+    if (argc == 1) {
+        emu_status();
+        return;
+    }
+    const char *a = argv[1];
+    if (!strcmp(a, "off")) {
+        bme_emu_set_mode(EMU_OFF);
+    } else if (!strcmp(a, "dry") || !strcmp(a, "prova")) {
+        bme_emu_set_mode(EMU_DRY);
+    } else if (!strcmp(a, "on")) {
+        ui_printf("# ATTENZIONE: l'emulatore trasmette sul B-CAN come nodo %04X (ID in bme_ids.h)\n", BME_NODE_SELF);
+        if (settings()->listen_only) {
+            ui_printf("# il CAN è in listen-only: finché non dai 'normal' i frame vengono solo stampati\n");
+        }
+        bme_emu_set_mode(EMU_ON);
+    } else if (!strcmp(a, "log") && argc == 3) {
+        bme_emu_set_log(!strcmp(argv[2], "on"));
+    } else if ((!strcmp(a, "text") || !strcmp(a, "menu")) && argc >= 3) {
+        char text[64] = "";
+        for (int i = 2; i < argc; i++) {
+            if (i > 2) strlcat(text, " ", sizeof(text));
+            strlcat(text, argv[i], sizeof(text));
+        }
+        if (settings()->emu_mode == EMU_OFF) {
+            ui_printf("# emulatore spento: prima 'emu dry' o 'emu on'\n");
+            return;
+        }
+        bme_emu_panel_text(text, a[0] == 'm');
+        return;
+    } else if (!strcmp(a, "clear")) {
+        bme_emu_panel_clear();
+        return;
+    } else {
+        ui_printf("# emu | emu off|dry|on | emu log on|off | emu text|menu <testo> | emu clear\n");
+        return;
+    }
+    emu_status();
+}
+
 static void enter_slcan(void);
 
 static void exec_monitor(char *line)
@@ -350,6 +428,8 @@ static void exec_monitor(char *line)
         } else {
             enter_slcan();
         }
+    } else if (!strcmp(cmd, "emu")) {
+        cmd_emu(argc, argv);
     } else if (!strcmp(cmd, "autostart") && argc == 2) {
         c->can_autostart = !strcmp(argv[1], "on");
         settings_save();

@@ -37,6 +37,16 @@
 ## Stato (2026-11-15)
 
 Firmware di test scritto e compilato (devkit e d1mini), **mai provato su hardware**: sniffer
-(log candump, tabella ID, autobaud, filtro), slcan, Bluetooth A2DP/AVRCP, driver WM8960.
+(log candump, tabella ID, autobaud, filtro), slcan, Bluetooth A2DP/AVRCP, driver WM8960,
+emulatore Blue&Me (`bme_emu.c`, protocollo in `docs/protocollo.md`).
 Schema KiCad pronto (ERC 0). Pezzi ordinati: TJA1055T/3, adattatori SO14, WM8960 SparkFun,
 cavo OBD a 16 pin. Prossimi passi: montaggio, prova sul banco, sniff in auto (vedi README).
+
+## Emulatore Blue&Me
+
+- **Tutti gli ID e i valori del protocollo stanno in `firmware/src/bme_ids.h`**: non scrivere ID
+  o payload altrove. Vengono dal Doblò di Montefoschi, da confermare sulla Panda.
+- Modi (`emu off|dry|on`, salvati in NVS): `dry` stampa i frame senza trasmetterli. Trasmette solo
+  con `emu on` **e** il CAN in `normal`; di default è spento.
+- La codifica del testo (`bme_text.c`) è C puro: dopo una modifica eseguire il test sul PC
+  `firmware/test/test_bme_text.c` (comando nel README).

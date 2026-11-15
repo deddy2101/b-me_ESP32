@@ -5,15 +5,15 @@ alla radio e scrive titolo e tempo del brano su radio e quadro. Contesto, fonti 
 (Montefoschi, Doblò 263) sono in [`docs/handoff.md`](docs/handoff.md). Hardware, collegamenti OBD
 e audio sono in [`docs/hardware.md`](docs/hardware.md).
 
-**Stato:** firmware di test scritto e compilato, non ancora provato su hardware. Per ora non
-trasmette nulla sul CAN.
+**Stato:** firmware di test ed emulatore Blue&Me scritti e compilati, non ancora provati su
+hardware. Di default non trasmette nulla sul CAN: l'emulatore è spento e il CAN in listen-only.
 
 ## Struttura
 
 | cartella | cosa |
 |---|---|
-| `firmware/` | PlatformIO + ESP-IDF 5.5 (ESP32 classico). Sniffer CAN, slcan, test Bluetooth |
-| `docs/` | handoff, hardware |
+| `firmware/` | PlatformIO + ESP-IDF 5.5 (ESP32 classico). Sniffer CAN, slcan, Bluetooth, emulatore Blue&Me. `test/`: test della codifica del testo sul PC |
+| `docs/` | handoff, hardware, [protocollo](docs/protocollo.md) dell'emulatore |
 | `hardware/` | schema KiCad (`bme-interface/`) e lo script che lo genera e lo verifica |
 | `tools/` | `slcan-up.sh`: l'ESP32 come interfaccia SocketCAN `can0` |
 
@@ -30,8 +30,9 @@ trasmette nulla sul CAN.
 
 ## Firmware di test
 
-All'accensione parte sul **B-CAN a 50 kbit/s in listen-only**: non manda niente sul bus, né ACK
-né error frame, e il TJA1055 è in solo ricezione. Le impostazioni restano salvate in NVS.
+All'accensione parte sul **B-CAN a 50 kbit/s in listen-only**: il controller non manda niente
+sul bus, né ACK né error frame (il TJA1055 non ha un modo solo ricezione, il silenzio lo garantisce
+il controller). Le impostazioni restano salvate in NVS.
 
 Comandi principali (`help` per l'elenco completo):
 
@@ -45,6 +46,8 @@ Comandi principali (`help` per l'elenco completo):
 | `mark premuto MEDIA` | riga di riferimento nel log |
 | `bt` / `bt next` | brano corrente / comandi AVRCP al telefono |
 | `slcan` | passa a slcan per SocketCAN; `!` + Invio per tornare |
+| `emu dry` / `emu on` / `emu off` | emulatore Blue&Me: prova (stampa i frame) / trasmette / spento |
+| `emu` | stato dell'emulatore: richieste del body, PROXI, tasti, sorgente della radio |
 
 Il log usa il formato `candump -l`: `(1234.567890) can0 0A394021#0102...`. Le righe di testo
 iniziano con `#` o `[`, quindi per salvare solo i frame basta:
@@ -81,3 +84,25 @@ andranno sul quadro tramite 0x0A394021.
 3. `auto` per trovare il bitrate, poi `ids` per vedere i nodi presenti.
 4. `log changes`, poi premi MEDIA, i tasti radio, il volume... con un `mark` prima di ogni azione.
 5. Salva il log: è quello che serve per confermare gli ID di Montefoschi sulla Panda.
+
+## Emulatore Blue&Me
+
+Cosa fa, da dove vengono gli ID e cosa va verificato: [`docs/protocollo.md`](docs/protocollo.md).
+Tutti gli ID e i valori sono in **`firmware/src/bme_ids.h`**: se sulla Panda sono diversi si
+cambia solo quel file.
+
+1. **Prova senza trasmettere** (CAN in listen-only): `emu dry`. L'emulatore reagisce ai frame veri
+   del body e stampa `[emu] prova 0E094021#001E` per ogni frame che manderebbe. Nel log si
+   confrontano le "risposte" con le richieste del body (`0E094000`, `1E114000`). Premendo i tasti al
+   volante compare `[emu] tasto ...`.
+2. Attiva il nodo Blue&Me nel body computer con MultiECUScan (dopo aver salvato la
+   configurazione originale).
+3. **Trasmissione:** `normal` e poi `emu on`. Con `emu log on` si vedono anche i frame trasmessi.
+   Entrambe le impostazioni restano salvate: alla prossima accensione l'emulatore trasmette da
+   solo. Per tornare al sicuro: `emu off` e `listen`.
+
+Test della codifica del testo sul PC (confronta con l'algoritmo di Montefoschi):
+
+```sh
+gcc -Wall -Ifirmware/src -o /tmp/test_bme_text firmware/test/test_bme_text.c firmware/src/bme_text.c && /tmp/test_bme_text
+```

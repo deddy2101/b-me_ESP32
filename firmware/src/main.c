@@ -2,8 +2,10 @@
 //   - sniffer CAN (B-CAN con TJA1055, C-CAN con SN65HVD230), log candump, tabella ID, autobaud
 //   - gateway slcan per SocketCAN (slcand) su Linux
 //   - Bluetooth A2DP sink -> I2S -> codec WM8960 (uscita di linea verso la radio) e AVRCP
+//   - emulatore del Blue&Me verso body computer, radio e quadro (bme_emu.c, ID in bme_ids.h)
 // Nessuna trasmissione sul CAN finché non si dà il comando "normal".
 #include "audio_out.h"
+#include "bme_emu.h"
 #include "bt_audio.h"
 #include "can_bus.h"
 #include "console.h"
@@ -42,5 +44,6 @@ void app_main(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Bluetooth non avviato: %s (il CAN funziona lo stesso)", esp_err_to_name(err));
     }
+    bme_emu_init();  // spento di default; trasmette solo con "emu on" + "normal"
     console_start();
 }

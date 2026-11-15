@@ -22,6 +22,7 @@ static volatile bool s_running;
 static volatile bool s_rx_idle = true;
 static volatile bool s_mute_cb;   // durante l'autobaud i frame non vanno ai consumatori
 static can_rx_cb_t s_cb;
+static can_rx_cb_t s_tap;      // secondo consumatore (emulatore Blue&Me), indipendente dalla console
 static bus_id_t s_bus;
 static uint32_t s_bitrate;
 static bool s_listen_only;
@@ -149,9 +150,14 @@ static void rx_task(void *arg)
         s_rx_frames++;
         led = !led;
         set_out(PIN_STATUS_LED, led);
-        can_rx_cb_t cb = s_cb;
-        if (cb && !s_mute_cb) {
-            cb(&m, now);
+        if (!s_mute_cb) {
+            can_rx_cb_t tap = s_tap, cb = s_cb;
+            if (tap) {
+                tap(&m, now);
+            }
+            if (cb) {
+                cb(&m, now);
+            }
         }
     }
 }
@@ -316,6 +322,11 @@ uint32_t can_bus_autobaud(bus_id_t bus, uint32_t window_ms, can_probe_t *probes,
 void can_bus_set_rx_cb(can_rx_cb_t cb)
 {
     s_cb = cb;
+}
+
+void can_bus_set_tap(can_rx_cb_t cb)
+{
+    s_tap = cb;
 }
 
 esp_err_t can_bus_init(void)
