@@ -36,6 +36,13 @@ typedef struct {
     bool can_autostart;    // avvia il CAN all'accensione (solo monitor)
     uint8_t emu_mode;      // emu_mode_t: emulatore Blue&Me
     bool emu_log;          // stampa i frame trasmessi dall'emulatore
+    // codec WM8960 (applicate all'avvio)
+    int8_t line_db;        // uscita di linea verso la radio, -74 = muto
+    bool line_on;
+    bool spk_on;           // cassa del banco
+    int8_t spk_db;
+    uint8_t spk_dc, spk_ac;  // guadagno classe D, codici 0..5
+    int8_t dac_db;         // volume digitale del DAC, da -127 a 0
 } settings_t;
 
 void settings_load(void);

@@ -24,6 +24,7 @@ static const char *TAG = "bt";
 #define META_MASK (ESP_AVRC_MD_ATTR_TITLE | ESP_AVRC_MD_ATTR_ARTIST | ESP_AVRC_MD_ATTR_ALBUM | \
                    ESP_AVRC_MD_ATTR_PLAYING_TIME)
 #define RECONNECT_DELAY_MS 3000
+#define PLAY_STATUS_MS     1000  // GetPlayStatus: l'iPhone non manda PLAY_POS_CHANGED
 #define VOLUME_DEFAULT     100
 
 static struct {
@@ -34,6 +35,10 @@ static struct {
     uint8_t volume;
     uint8_t tl;
     bool verbose;
+    bool vol_ntf;        // il telefono aspetta la notifica di cambio volume
+    bool vol_capable;    // il telefono ha registrato almeno una volta la notifica del volume
+    bool allow_discover;
+    int hold_key;        // tasto tenuto premuto: niente rilascio automatico (-1 = nessuno)
 } s;
 
 static SemaphoreHandle_t s_lock;
@@ -158,7 +163,8 @@ static void print_pos(void)
 
 static void apply_scan_mode(void)
 {
-    esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, s.t.connected ? ESP_BT_NON_DISCOVERABLE : ESP_BT_GENERAL_DISCOVERABLE);
+    bool disc = !s.t.connected && s.allow_discover;
+    esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, disc ? ESP_BT_GENERAL_DISCOVERABLE : ESP_BT_NON_DISCOVERABLE);
 }
 
 static void gap_work(uint16_t event, void *param)
@@ -213,12 +219,13 @@ static uint32_t sbc_rate(uint8_t samp_freq)
     }
 }
 
+// Solo i dati del brano: lo stato di riproduzione resta (al cambio brano il telefono continua a
+// suonare e non rimanda PLAY_STATUS_CHANGE)
 static void reset_track(void)
 {
     s.t.title[0] = s.t.artist[0] = s.t.album[0] = 0;
     s.t.duration_ms = BT_POS_UNKNOWN;
     s.t.pos_ms = BT_POS_UNKNOWN;
-    s.t.play = BT_PLAY_STOPPED;
 }
 
 static void a2d_work(uint16_t event, void *param)
@@ -253,6 +260,9 @@ static void a2d_work(uint16_t event, void *param)
         } else if (p->conn_stat.state == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
             bool was = s.t.connected;
             s.t.connected = false;
+            s.vol_ntf = s.vol_capable = false;
+            s.hold_key = -1;
+            s.t.play = BT_PLAY_STOPPED;
             s.t.streaming = false;
             reset_track();
             audio_out_flush();
@@ -267,6 +277,11 @@ static void a2d_work(uint16_t event, void *param)
     case ESP_A2D_AUDIO_STATE_EVT:
         LOCK();
         s.t.streaming = p->audio_stat.state == ESP_A2D_AUDIO_STATE_STARTED;
+        if (s.t.streaming && s.t.play == BT_PLAY_STOPPED) {
+            // AVRCP non ha ancora detto niente (la notifica arriva solo ai cambi): se l'audio
+            // parte, il telefono sta suonando
+            s.t.play = BT_PLAY_PLAYING;
+        }
         if (!s.t.streaming) {
             audio_out_flush();
         }
@@ -367,6 +382,7 @@ static void avrc_ct_work(uint16_t event, void *param)
 
     case ESP_AVRC_CT_GET_RN_CAPABILITIES_RSP_EVT:
         s.peer_rn_cap.bits = p->get_rn_caps_rsp.evt_set.bits;
+        if (s.verbose) ui_printf("[bt] notifiche AVRCP del telefono: %04X\n", s.peer_rn_cap.bits);
         register_rn(ESP_AVRC_RN_TRACK_CHANGE, 0);
         register_rn(ESP_AVRC_RN_PLAY_STATUS_CHANGE, 0);
         register_rn(ESP_AVRC_RN_PLAY_POS_CHANGED, 1);  // ogni secondo
@@ -376,6 +392,19 @@ static void avrc_ct_work(uint16_t event, void *param)
     case ESP_AVRC_CT_METADATA_RSP_EVT:
         meta_attr(p);
         break;
+
+    case ESP_AVRC_CT_PLAY_STATUS_RSP_EVT: {
+        uint32_t len = p->play_status_rsp.song_length;
+        uint32_t pos = p->play_status_rsp.song_position;
+        if (len && len != BT_POS_UNKNOWN) {
+            s.t.duration_ms = len;
+        }
+        s.t.pos_ms = pos;  // 0xFFFFFFFF = non disponibile, come BT_POS_UNKNOWN
+        if (p->play_status_rsp.play_status != ESP_AVRC_PLAYBACK_ERROR) {
+            s.t.play = p->play_status_rsp.play_status;
+        }
+        break;
+    }
 
     case ESP_AVRC_CT_CHANGE_NOTIFY_EVT:
         // Le notifiche sono one-shot: vanno registrate di nuovo a ogni evento
@@ -403,8 +432,8 @@ static void avrc_ct_work(uint16_t event, void *param)
         break;
 
     case ESP_AVRC_CT_PASSTHROUGH_RSP_EVT:
-        // Pressione accettata: ora il rilascio
-        if (p->psth_rsp.key_state == ESP_AVRC_PT_CMD_STATE_PRESSED) {
+        // Pressione accettata: ora il rilascio (salvo i tasti tenuti premuti)
+        if (p->psth_rsp.key_state == ESP_AVRC_PT_CMD_STATE_PRESSED && p->psth_rsp.key_code != s.hold_key) {
             esp_avrc_ct_send_passthrough_cmd(next_tl(), p->psth_rsp.key_code, ESP_AVRC_PT_CMD_STATE_RELEASED);
         }
         break;
@@ -412,6 +441,19 @@ static void avrc_ct_work(uint16_t event, void *param)
         break;
     }
     UNLOCK();
+}
+
+// Chiede posizione e stato al telefono ogni secondo finché AVRCP è collegato
+static void play_status_task(void *arg)
+{
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(PLAY_STATUS_MS));
+        LOCK();
+        if (s.t.connected && s.avrc_ct_connected) {
+            esp_avrc_ct_send_get_play_status_cmd(next_tl());
+        }
+        UNLOCK();
+    }
 }
 
 static void avrc_ct_cb(esp_avrc_ct_cb_event_t event, esp_avrc_ct_cb_param_t *param)
@@ -432,6 +474,8 @@ static void avrc_tg_work(uint16_t event, void *param)
         break;
     case ESP_AVRC_TG_REGISTER_NOTIFICATION_EVT:
         if (p->reg_ntf.event_id == ESP_AVRC_RN_VOLUME_CHANGE) {
+            s.vol_ntf = true;
+            s.vol_capable = true;
             esp_avrc_rn_param_t rn = {.volume = s.volume};
             esp_avrc_tg_send_rn_rsp(ESP_AVRC_RN_VOLUME_CHANGE, ESP_AVRC_RN_RSP_INTERIM, &rn);
         }
@@ -460,7 +504,28 @@ void bt_audio_get(bt_track_t *out)
 {
     LOCK();
     *out = s.t;
+    memcpy(out->peer_mac, s.peer, 6);
+    out->avrc = s.avrc_ct_connected;
+    out->volume = s.volume;
+    out->vol_sync = s.vol_capable;
+    out->discoverable = !s.t.connected && s.allow_discover;
     UNLOCK();
+    out->bonded = esp_bt_gap_get_bond_device_num();
+}
+
+static uint8_t cmd_key(bt_cmd_t cmd)
+{
+    switch (cmd) {
+    case BT_CMD_PLAY:     return ESP_AVRC_PT_CMD_PLAY;
+    case BT_CMD_PAUSE:    return ESP_AVRC_PT_CMD_PAUSE;
+    case BT_CMD_NEXT:     return ESP_AVRC_PT_CMD_FORWARD;
+    case BT_CMD_STOP:     return ESP_AVRC_PT_CMD_STOP;
+    case BT_CMD_VOL_UP:   return ESP_AVRC_PT_CMD_VOL_UP;
+    case BT_CMD_VOL_DOWN: return ESP_AVRC_PT_CMD_VOL_DOWN;
+    case BT_CMD_FFWD:     return ESP_AVRC_PT_CMD_FAST_FORWARD;
+    case BT_CMD_REWIND:   return ESP_AVRC_PT_CMD_REWIND;
+    default:              return ESP_AVRC_PT_CMD_BACKWARD;
+    }
 }
 
 esp_err_t bt_audio_cmd(bt_cmd_t cmd)
@@ -473,14 +538,7 @@ esp_err_t bt_audio_cmd(bt_cmd_t cmd)
         if (cmd == BT_CMD_PLAY_PAUSE) {
             cmd = s.t.play == BT_PLAY_PLAYING ? BT_CMD_PAUSE : BT_CMD_PLAY;
         }
-        uint8_t key;
-        switch (cmd) {
-        case BT_CMD_PLAY:  key = ESP_AVRC_PT_CMD_PLAY; break;
-        case BT_CMD_PAUSE: key = ESP_AVRC_PT_CMD_PAUSE; break;
-        case BT_CMD_NEXT:  key = ESP_AVRC_PT_CMD_FORWARD; break;
-        default:           key = ESP_AVRC_PT_CMD_BACKWARD; break;
-        }
-        err = esp_avrc_ct_send_passthrough_cmd(next_tl(), key, ESP_AVRC_PT_CMD_STATE_PRESSED);
+        err = esp_avrc_ct_send_passthrough_cmd(next_tl(), cmd_key(cmd), ESP_AVRC_PT_CMD_STATE_PRESSED);
     }
     UNLOCK();
     return err;
@@ -506,6 +564,71 @@ void bt_audio_forget_all(void)
     }
 }
 
+esp_err_t bt_audio_hold(bt_cmd_t cmd, bool down)
+{
+    LOCK();
+    esp_err_t err = ESP_OK;
+    uint8_t key = cmd_key(cmd);
+    if (!s.t.connected || !s.avrc_ct_connected) {
+        err = ESP_ERR_INVALID_STATE;
+    } else if (down) {
+        s.hold_key = key;
+        err = esp_avrc_ct_send_passthrough_cmd(next_tl(), key, ESP_AVRC_PT_CMD_STATE_PRESSED);
+    } else {
+        err = esp_avrc_ct_send_passthrough_cmd(next_tl(), key, ESP_AVRC_PT_CMD_STATE_RELEASED);
+    }
+    if (!down) {
+        s.hold_key = -1;  // anche se l'invio è fallito: niente tasti incastrati
+    }
+    UNLOCK();
+    return err;
+}
+
+void bt_audio_set_volume(uint8_t volume)
+{
+    if (volume > 127) {
+        volume = 127;
+    }
+    LOCK();
+    s.volume = volume;
+    audio_out_set_volume(volume);
+    if (s.vol_ntf) {
+        // La notifica è one-shot: il telefono la registra di nuovo dopo averla ricevuta
+        s.vol_ntf = false;
+        esp_avrc_rn_param_t rn = {.volume = volume};
+        esp_avrc_tg_send_rn_rsp(ESP_AVRC_RN_VOLUME_CHANGE, ESP_AVRC_RN_RSP_CHANGED, &rn);
+    }
+    UNLOCK();
+}
+
+esp_err_t bt_audio_disconnect(void)
+{
+    LOCK();
+    esp_err_t err = s.t.connected ? esp_a2d_sink_disconnect(s.peer) : ESP_ERR_INVALID_STATE;
+    UNLOCK();
+    return err;
+}
+
+esp_err_t bt_audio_connect_last(void)
+{
+    uint8_t last[6];
+    if (s.t.connected) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!last_peer_get(last)) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    return esp_a2d_sink_connect(last);
+}
+
+void bt_audio_set_discoverable(bool on)
+{
+    LOCK();
+    s.allow_discover = on;
+    apply_scan_mode();
+    UNLOCK();
+}
+
 void bt_audio_set_verbose(bool on)
 {
     s.verbose = on;
@@ -517,10 +640,13 @@ esp_err_t bt_audio_init(const char *name)
     s_work_q = xQueueCreate(24, sizeof(work_t));
     s.volume = VOLUME_DEFAULT;
     s.verbose = true;
+    s.allow_discover = true;
+    s.hold_key = -1;
     reset_track();
     audio_out_set_volume(s.volume);
     audio_out_set_apply_volume(false);  // il volume lo fa la radio
     xTaskCreatePinnedToCore(work_task, "bt_work", 4096, NULL, 8, NULL, 0);
+    xTaskCreatePinnedToCore(play_status_task, "bt_status", 2560, NULL, 4, NULL, 0);
 
     ESP_RETURN_ON_ERROR(esp_bt_controller_mem_release(ESP_BT_MODE_BLE), TAG, "mem release");
     esp_bt_controller_config_t bt_cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();

@@ -5,11 +5,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "api.h"
+#include "audio_out.h"
 #include "bme_emu.h"
 #include "bme_ids.h"
 #include "bt_audio.h"
 #include "can_bus.h"
+#include "driver/gpio.h"
 #include "driver/uart.h"
+#include "esp_rom_sys.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -93,15 +97,31 @@ static void cmd_help(void)
         "#  normal                 modo normale: manda ACK e permette 'send'\n"
         "#  log all|changes|off    tutti i frame / solo se i dati cambiano / nessuno\n"
         "#  filter <id> [mask]     log solo di questi ID (hex), 'filter off' per togliere\n"
-        "#  ids [clear]            tabella degli ID visti (conteggio, periodo, byte che cambiano)\n"
+        "#  ids [clear|json]       tabella degli ID visti (conteggio, periodo, byte che cambiano)\n"
         "#  mark [testo]           riga di riferimento nel log (\"premuto MEDIA\")\n"
         "#  send <id> <dati hex>   es. send 0A394021 0011223344 (solo modo normal)\n"
+        "#  pins                   livelli di RXD/ERR_N campionati per 100 ms\n"
+        "#  selftest [n]           prova del transceiver senza bus (TRASMETTE: solo al banco, cavo staccato)\n"
         "#  bt                     stato Bluetooth e brano\n"
-        "#  bt play|pause|next|prev|forget|quiet|verbose\n"
+        "#  bt play|pause|stop|next|prev|volup|voldown|ff|rew\n"
+        "#  bt hold ff|rew | bt release ff|rew   avanti/indietro veloce tenendo premuto\n"
+        "#  bt vol <0-127>         volume assoluto AVRCP (lo vede anche il telefono)\n"
+        "#  bt disconnect|connect  stacca il telefono / richiama l'ultimo\n"
+        "#  bt discover on|off     visibile per l'accoppiamento\n"
+        "#  bt swvol on|off        applica il volume ai campioni (di solito lo fa la radio)\n"
+        "#  bt forget|quiet|verbose\n"
+        "#  audio                  buffer, picchi, tono\n"
+        "#  audio tone <Hz> [dBFS] [l|r|lr] | audio tone off   tono di prova al posto della musica\n"
+        "#  audio mute on|off      silenzio verso il DAC\n"
         "#  codec                  stato del WM8960\n"
         "#  codec vol <dB>         uscita verso la radio, da -73 a +6 (0 = circa 1 Vrms)\n"
+        "#  codec line on|off      accende/spegne l'uscita di linea\n"
         "#  codec spk on|off [dB]  cassa del banco\n"
+        "#  codec boost <dc> <ac>  guadagno classe D, codici 0..5 (1,00..1,80x)\n"
+        "#  codec dac <dB> | codec dacmute on|off   volume digitale del DAC (-127..0)\n"
         "#  codec mic on|off [boost] [pga]  microfono (boost 0/13/20/29, pga -17..30 dB)\n"
+        "#  codec reg <r> [val]    legge/scrive un registro (hex) | codec regs | codec reset\n"
+        "#  api on [ms] | api off  righe @{json} per il cruscotto (host/) | api hello | api state\n"
         "#  slcan                  passa al protocollo slcan (per slcand); '!' + Invio per tornare\n"
         "#  slcan tx on|off        in slcan, permette di trasmettere (default off)\n"
         "#  emu                    stato dell'emulatore Blue&Me\n"
@@ -166,6 +186,81 @@ static void cmd_auto(const char *arg)
     restart_can();
 }
 
+// Campiona i pin di ingresso del transceiver per 100 ms: % di tempo a 1 e numero di fronti
+static void cmd_pins(void)
+{
+    const int pins[] = {PIN_BCAN_RX, PIN_BCAN_ERR, PIN_CCAN_RX};
+    const char *names[] = {"B-CAN RXD", "B-CAN ERR_N", "C-CAN RXD"};
+    for (int i = 0; i < 3; i++) {
+        if (pins[i] < 0) continue;
+        gpio_input_enable(pins[i]);
+        int high = 0, edges = 0, last = gpio_get_level(pins[i]);
+        for (int k = 0; k < 2000; k++) {
+            int v = gpio_get_level(pins[i]);
+            high += v;
+            edges += v != last;
+            last = v;
+            esp_rom_delay_us(50);
+        }
+        ui_printf("#  %-12s GPIO%-2d: a 1 per il %3d%% del tempo, %d fronti in 100 ms\n", names[i], pins[i],
+                  high / 20, edges);
+    }
+    can_stats_t st;
+    can_bus_get_stats(&st);
+    ui_printf("#  TJA1055 %s (STB=GPIO%d EN=GPIO%d)\n", st.tja_active ? "comandato in modo normale" : "in standby",
+              PIN_BCAN_STB, PIN_BCAN_EN);
+}
+
+// Livello di tutti i GPIO della DevKit (solo lettura: si abilita l'ingresso, le uscite restano tali)
+static void cmd_pinscan(void)
+{
+    static const int gpios[] = {0, 2, 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 34, 35, 36, 39};
+    ui_printf("#  GPIO: %% a 1 in 50 ms (fronti)\n#  ");
+    for (size_t i = 0; i < sizeof(gpios) / sizeof(gpios[0]); i++) {
+        gpio_input_enable(gpios[i]);
+        int high = 0, edges = 0, last = gpio_get_level(gpios[i]);
+        for (int k = 0; k < 500; k++) {
+            int v = gpio_get_level(gpios[i]);
+            high += v;
+            edges += v != last;
+            last = v;
+            esp_rom_delay_us(100);
+        }
+        ui_printf("%d:%d%%(%d)  ", gpios[i], high / 5, edges);
+        if (i % 8 == 7) {
+            ui_printf("\n#  ");
+        }
+    }
+    ui_printf("\n");
+}
+
+static void cmd_selftest(const char *arg)
+{
+    settings_t *c = settings();
+    int n = arg ? atoi(arg) : 20;
+    if (n < 1) n = 1;
+    if (n > 200) n = 200;
+    ui_printf("# self-test %s %lu bit/s, %d frame: il transceiver TRASMETTE (solo al banco, cavo staccato dall'auto)\n",
+              can_bus_name(c->bus), (unsigned long)c->bitrate, n);
+    can_selftest_t r;
+    esp_err_t err = can_bus_selftest(c->bus, c->bitrate, n, &r);
+    if (err != ESP_OK) {
+        ui_printf("# self-test non avviato: %s\n", esp_err_to_name(err));
+    } else {
+        ui_printf("#  a riposo: RXD=%d (atteso 1), ERR_N=%d\n", r.rxd_idle, r.err_n_idle);
+        ui_printf("#  inviati %d, trasmessi %d, tornati giusti %d, tornati diversi %d, errori di bus %lu, TEC %lu\n",
+                  r.sent, r.tx_ok, r.rx_ok, r.rx_bad, (unsigned long)r.bus_errors, (unsigned long)r.tec);
+        if (r.rx_ok == r.sent && r.bus_errors == 0) {
+            ui_printf("# SELFTEST OK: TXD -> transceiver -> RXD funziona\n");
+        } else if (r.rx_ok == 0 && r.bus_errors > 0) {
+            ui_printf("# SELFTEST FALLITO: i frame non tornano (transceiver non alimentato? EN/STB? TXD/RXD scambiati?)\n");
+        } else {
+            ui_printf("# SELFTEST PARZIALE: controlla saldature e alimentazione (5 V su VCC, BAT)\n");
+        }
+    }
+    restart_can();
+}
+
 static void cmd_send(char *id_s, char *data_s)
 {
     uint32_t id;
@@ -201,17 +296,29 @@ static void cmd_send(char *id_s, char *data_s)
     }
 }
 
-static void cmd_bt(const char *arg)
+static bool on_arg(const char *a)
 {
+    return a && (!strcmp(a, "on") || !strcmp(a, "1"));
+}
+
+static bt_cmd_t seek_cmd(const char *a)
+{
+    return a && !strcmp(a, "rew") ? BT_CMD_REWIND : BT_CMD_FFWD;
+}
+
+static void cmd_bt(int argc, char **argv)
+{
+    const char *arg = argc > 1 ? argv[1] : NULL;
     if (!arg) {
         bt_track_t t;
         bt_audio_get(&t);
         if (!t.connected) {
-            ui_printf("[bt] nessun telefono collegato\n");
+            ui_printf("[bt] nessun telefono collegato%s, %d accoppiati\n", t.discoverable ? " (visibile)" : "", t.bonded);
             return;
         }
-        ui_printf("[bt] %s, audio %s, %lu Hz\n", t.peer_name[0] ? t.peer_name : "telefono",
-                  t.streaming ? "in corso" : "fermo", (unsigned long)t.sample_rate);
+        ui_printf("[bt] %s, audio %s, %lu Hz, volume %u/127%s\n", t.peer_name[0] ? t.peer_name : "telefono",
+                  t.streaming ? "in corso" : "fermo", (unsigned long)t.sample_rate, t.volume,
+                  t.vol_sync ? " (sincronizzato)" : "");
         ui_printf("[bt] %s - %s (%s)\n", t.artist, t.title, t.album);
         if (t.pos_ms != BT_POS_UNKNOWN && t.duration_ms != BT_POS_UNKNOWN) {
             ui_printf("[bt] %lu:%02lu / %lu:%02lu\n", (unsigned long)(t.pos_ms / 60000), (unsigned long)(t.pos_ms / 1000 % 60),
@@ -222,42 +329,198 @@ static void cmd_bt(const char *arg)
     esp_err_t err = ESP_OK;
     if (!strcmp(arg, "play")) err = bt_audio_cmd(BT_CMD_PLAY);
     else if (!strcmp(arg, "pause")) err = bt_audio_cmd(BT_CMD_PAUSE);
+    else if (!strcmp(arg, "toggle")) err = bt_audio_cmd(BT_CMD_PLAY_PAUSE);
+    else if (!strcmp(arg, "stop")) err = bt_audio_cmd(BT_CMD_STOP);
     else if (!strcmp(arg, "next")) err = bt_audio_cmd(BT_CMD_NEXT);
     else if (!strcmp(arg, "prev")) err = bt_audio_cmd(BT_CMD_PREV);
+    else if (!strcmp(arg, "volup")) err = bt_audio_cmd(BT_CMD_VOL_UP);
+    else if (!strcmp(arg, "voldown")) err = bt_audio_cmd(BT_CMD_VOL_DOWN);
+    else if (!strcmp(arg, "ff")) err = bt_audio_cmd(BT_CMD_FFWD);
+    else if (!strcmp(arg, "rew")) err = bt_audio_cmd(BT_CMD_REWIND);
+    else if (!strcmp(arg, "hold") && argc >= 3) err = bt_audio_hold(seek_cmd(argv[2]), true);
+    else if (!strcmp(arg, "release") && argc >= 3) err = bt_audio_hold(seek_cmd(argv[2]), false);
+    else if (!strcmp(arg, "vol") && argc >= 3) bt_audio_set_volume((uint8_t)atoi(argv[2]));
+    else if (!strcmp(arg, "disconnect")) err = bt_audio_disconnect();
+    else if (!strcmp(arg, "connect")) {
+        err = bt_audio_connect_last();
+        if (err == ESP_ERR_NOT_FOUND) {
+            ui_printf("[bt] nessun telefono salvato\n");
+            return;
+        }
+    }
+    else if (!strcmp(arg, "discover") && argc >= 3) bt_audio_set_discoverable(on_arg(argv[2]));
+    else if (!strcmp(arg, "swvol") && argc >= 3) audio_out_set_apply_volume(on_arg(argv[2]));
     else if (!strcmp(arg, "forget")) { bt_audio_forget_all(); ui_printf("[bt] accoppiamenti cancellati\n"); }
     else if (!strcmp(arg, "quiet")) bt_audio_set_verbose(false);
     else if (!strcmp(arg, "verbose")) bt_audio_set_verbose(true);
-    else { ui_printf("# bt play|pause|next|prev|forget|quiet|verbose\n"); return; }
+    else { ui_printf("# bt play|pause|stop|next|prev|volup|voldown|ff|rew|hold|release|vol|disconnect|connect|discover|swvol|forget\n"); return; }
     if (err != ESP_OK) {
-        ui_printf("[bt] comando non inviato: telefono non collegato\n");
+        ui_printf("[bt] comando non inviato: %s\n", err == ESP_ERR_INVALID_STATE ? "telefono non collegato" : esp_err_to_name(err));
     }
+}
+
+static void cmd_audio(int argc, char **argv)
+{
+    if (argc >= 3 && !strcmp(argv[1], "tone")) {
+        if (!strcmp(argv[2], "off") || atoi(argv[2]) <= 0) {
+            audio_out_set_tone(0, -12, 3);
+        } else {
+            int db = argc >= 4 ? atoi(argv[3]) : -12;
+            uint8_t ch = 3;
+            if (argc >= 5) {
+                ch = !strcmp(argv[4], "l") ? 1 : !strcmp(argv[4], "r") ? 2 : 3;
+            }
+            audio_out_set_tone((uint32_t)atoi(argv[2]), db, ch);
+        }
+    } else if (argc >= 3 && !strcmp(argv[1], "mute")) {
+        audio_out_set_mute(on_arg(argv[2]));
+    } else if (argc > 1) {
+        ui_printf("# audio | audio tone <Hz> [dBFS] [l|r|lr] | audio tone off | audio mute on|off\n");
+        return;
+    }
+    audio_out_stats_t st;
+    audio_out_get_stats(&st);
+    uint16_t pl, pr;
+    audio_out_take_peaks(&pl, &pr);
+    uint32_t hz;
+    int db;
+    uint8_t ch;
+    audio_out_get_tone(&hz, &db, &ch);
+    ui_printf("# audio: %lu Hz, %s, buffer %lu/%lu, ricevuti %lu byte, persi %lu, vuoti %lu, picchi L %u R %u%s\n",
+              (unsigned long)audio_out_get_rate(), st.playing ? "musica" : hz ? "tono" : "silenzio",
+              (unsigned long)st.buffered, (unsigned long)st.buffer_size, (unsigned long)st.pushed_bytes,
+              (unsigned long)st.overruns, (unsigned long)st.underruns, pl, pr, audio_out_get_mute() ? ", MUTO" : "");
+    if (hz) {
+        ui_printf("# tono %lu Hz %d dBFS su %s\n", (unsigned long)hz, db, ch == 1 ? "sinistro" : ch == 2 ? "destro" : "entrambi");
+    }
+}
+
+void codec_apply_settings(void)
+{
+    settings_t *c = settings();
+    wm8960_set_line_volume(c->line_db);
+    wm8960_set_line_enable(c->line_on);
+    wm8960_set_speaker_boost(c->spk_dc, c->spk_ac);
+    wm8960_set_speaker(c->spk_on, c->spk_db);
+    wm8960_set_dac(c->dac_db, false);
 }
 
 static void cmd_codec(int argc, char **argv)
 {
+    if (argc >= 2 && !strcmp(argv[1], "reset")) {
+        esp_err_t err = wm8960_reinit();
+        if (err == ESP_OK) {
+            codec_apply_settings();
+        }
+        ui_printf("# WM8960 reinizializzato: %s\n", esp_err_to_name(err));
+        return;
+    }
     if (!wm8960_present()) {
         ui_printf("# WM8960 non trovato su I2C (SDA=%d SCL=%d)\n", PIN_I2C_SDA, PIN_I2C_SCL);
         return;
     }
+    settings_t *c = settings();
     esp_err_t err = ESP_OK;
+    bool save = false;
     if (argc >= 3 && !strcmp(argv[1], "vol")) {
-        err = wm8960_set_line_volume(atoi(argv[2]));
+        c->line_db = (int8_t)atoi(argv[2]);
+        err = wm8960_set_line_volume(c->line_db);
+        save = true;
+    } else if (argc >= 3 && !strcmp(argv[1], "line")) {
+        c->line_on = on_arg(argv[2]);
+        err = wm8960_set_line_enable(c->line_on);
+        save = true;
     } else if (argc >= 3 && !strcmp(argv[1], "spk")) {
-        err = wm8960_set_speaker(!strcmp(argv[2], "on"), argc >= 4 ? atoi(argv[3]) : 0);
+        c->spk_on = on_arg(argv[2]);
+        if (argc >= 4) {
+            c->spk_db = (int8_t)atoi(argv[3]);
+        }
+        err = wm8960_set_speaker(c->spk_on, c->spk_db);
+        save = true;
+    } else if (argc >= 4 && !strcmp(argv[1], "boost")) {
+        c->spk_dc = (uint8_t)atoi(argv[2]);
+        c->spk_ac = (uint8_t)atoi(argv[3]);
+        err = wm8960_set_speaker_boost(c->spk_dc, c->spk_ac);
+        save = true;
+    } else if (argc >= 3 && !strcmp(argv[1], "dac")) {
+        wm8960_state_t st;
+        wm8960_get_state(&st);
+        c->dac_db = (int8_t)atoi(argv[2]);
+        err = wm8960_set_dac(c->dac_db, st.dac_mute);
+        save = true;
+    } else if (argc >= 3 && !strcmp(argv[1], "dacmute")) {
+        wm8960_state_t st;
+        wm8960_get_state(&st);
+        err = wm8960_set_dac(st.dac_db, on_arg(argv[2]));
     } else if (argc >= 3 && !strcmp(argv[1], "mic")) {
-        err = wm8960_set_mic(!strcmp(argv[2], "on"), argc >= 4 ? atoi(argv[3]) : 20, argc >= 5 ? atoi(argv[4]) : 0);
-    } else if (argc > 1) {
-        ui_printf("# codec | codec vol <dB> | codec spk on|off [dB] | codec mic on|off [boost] [pga]\n");
+        err = wm8960_set_mic(on_arg(argv[2]), argc >= 4 ? atoi(argv[3]) : 20, argc >= 5 ? atoi(argv[4]) : 0);
+    } else if (argc >= 3 && !strcmp(argv[1], "reg")) {
+        uint32_t r, v;
+        if (!parse_hex_u32(argv[2], &r) || r >= WM8960_NREGS) {
+            ui_printf("# registro da 00 a %02X\n", WM8960_NREGS - 1);
+            return;
+        }
+        if (argc >= 4) {
+            if (!parse_hex_u32(argv[3], &v) || v > 0x1FF) {
+                ui_printf("# valore a 9 bit, da 000 a 1FF\n");
+                return;
+            }
+            err = wm8960_reg_write((uint8_t)r, (uint16_t)v);
+        }
+        ui_printf("# R%u (0x%02lX) = 0x%03X%s\n", (unsigned)r, (unsigned long)r, wm8960_reg_get((uint8_t)r),
+                  err == ESP_OK ? "" : "  (scrittura fallita)");
+        if (api_active()) {
+            api_send_regs();
+        }
         return;
+    } else if (argc >= 2 && !strcmp(argv[1], "regs")) {
+        if (api_active()) {
+            api_send_regs();
+            return;
+        }
+        for (int r = 0; r < WM8960_NREGS; r += 8) {
+            ui_printf("# %02X:", r);
+            for (int i = r; i < r + 8 && i < WM8960_NREGS; i++) {
+                ui_printf(" %03X", wm8960_reg_get((uint8_t)i));
+            }
+            ui_printf("\n");
+        }
+        return;
+    } else if (argc > 1) {
+        ui_printf("# codec | vol <dB> | line on|off | spk on|off [dB] | boost <dc> <ac> | dac <dB> | dacmute on|off |"
+                  " mic on|off [boost] [pga] | reg <r> [val] | regs | reset\n");
+        return;
+    }
+    if (save) {
+        settings_save();
     }
     if (err != ESP_OK) {
         ui_printf("# errore I2C: %s\n", esp_err_to_name(err));
     }
     wm8960_state_t st;
     wm8960_get_state(&st);
-    ui_printf("# WM8960: %lu Hz, linea %d dB, cassa %s (%d dB), microfono %s (boost %d, pga %d dB)\n",
-              (unsigned long)st.rate, st.line_db, st.speaker ? "on" : "off", st.speaker_db, st.mic ? "on" : "off",
-              st.mic_boost_db, st.mic_pga_db);
+    ui_printf("# WM8960: %lu Hz, linea %s %d dB, cassa %s (%d dB, boost dc %d ac %d), DAC %d dB%s, microfono %s (boost %d, pga %d dB)\n",
+              (unsigned long)st.rate, st.line_on ? "on" : "off", st.line_db, st.speaker ? "on" : "off", st.speaker_db,
+              st.spk_dc, st.spk_ac, st.dac_db, st.dac_mute ? " MUTO" : "", st.mic ? "on" : "off", st.mic_boost_db,
+              st.mic_pga_db);
+}
+
+static void cmd_api(int argc, char **argv)
+{
+    const char *a = argc > 1 ? argv[1] : "";
+    if (!strcmp(a, "on")) {
+        api_set(true, argc > 2 ? (uint32_t)atoi(argv[2]) : 0);
+        api_send_hello();
+        api_send_state();
+    } else if (!strcmp(a, "off")) {
+        api_set(false, 0);
+    } else if (!strcmp(a, "hello")) {
+        api_send_hello();
+    } else if (!strcmp(a, "state")) {
+        api_send_state();
+    } else {
+        ui_printf("# api on [ms] | api off | api hello | api state  (cruscotto: %s)\n", api_active() ? "on" : "off");
+    }
 }
 
 static const char *emu_name(emu_mode_t m)
@@ -333,9 +596,9 @@ static void enter_slcan(void);
 
 static void exec_monitor(char *line)
 {
-    char *argv[6] = {0};
+    char *argv[8] = {0};
     int argc = 0;
-    for (char *tok = strtok(line, " \t"); tok && argc < 6; tok = strtok(NULL, " \t")) {
+    for (char *tok = strtok(line, " \t"); tok && argc < 8; tok = strtok(NULL, " \t")) {
         argv[argc++] = tok;
     }
     if (argc == 0) {
@@ -401,7 +664,9 @@ static void exec_monitor(char *line)
             ui_printf("# filter <id hex> [mask hex] | filter off   es. filter 0A390000 1FFF0000\n");
         }
     } else if (!strcmp(cmd, "ids")) {
-        if (argc == 2 && !strcmp(argv[1], "clear")) {
+        if (argc == 2 && !strcmp(argv[1], "json")) {
+            api_send_ids();
+        } else if (argc == 2 && !strcmp(argv[1], "clear")) {
             monitor_clear_ids();
         } else {
             monitor_print_ids();
@@ -414,12 +679,22 @@ static void exec_monitor(char *line)
             strlcat(text, " ", sizeof(text));
         }
         monitor_mark(text);
+    } else if (!strcmp(cmd, "pinscan")) {
+        cmd_pinscan();
+    } else if (!strcmp(cmd, "pins")) {
+        cmd_pins();
+    } else if (!strcmp(cmd, "selftest")) {
+        cmd_selftest(argv[1]);
     } else if (!strcmp(cmd, "send") && argc >= 2) {
         cmd_send(argv[1], argv[2]);
     } else if (!strcmp(cmd, "bt")) {
-        cmd_bt(argv[1]);
+        cmd_bt(argc, argv);
+    } else if (!strcmp(cmd, "audio")) {
+        cmd_audio(argc, argv);
     } else if (!strcmp(cmd, "codec")) {
         cmd_codec(argc, argv);
+    } else if (!strcmp(cmd, "api")) {
+        cmd_api(argc, argv);
     } else if (!strcmp(cmd, "slcan")) {
         if (argc == 3 && !strcmp(argv[1], "tx")) {
             c->slcan_tx = !strcmp(argv[2], "on");
@@ -509,7 +784,9 @@ static void console_task(void *arg)
                 }
                 line[len] = 0;
                 len = 0;
-                ui_printf("\n");
+                if (!api_active()) {
+                    ui_printf("\n");
+                }
                 exec_monitor(line);
                 continue;
             }
@@ -517,14 +794,16 @@ static void console_task(void *arg)
             if (!slcan && (ch == 0x08 || ch == 0x7F)) {  // backspace
                 if (len) {
                     len--;
-                    ui_printf("\b \b");
+                    if (!api_active()) {
+                        ui_printf("\b \b");
+                    }
                 }
                 continue;
             }
             if (len < CONSOLE_LINE_MAX - 1 && (slcan || isprint((unsigned char)ch))) {
                 line[len++] = ch;
-                if (!slcan) {
-                    ui_raw(&ch, 1);  // eco
+                if (!slcan && !api_active()) {
+                    ui_raw(&ch, 1);  // eco (non col cruscotto: i comandi li mostra lui)
                 }
             }
         }

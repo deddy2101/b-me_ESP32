@@ -6,11 +6,28 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "driver/twai.h"
 
+typedef struct {
+    uint32_t id;
+    bool ext;
+    bool rtr;
+    uint8_t len;
+    uint8_t data[8];
+    uint8_t changed;     // bit i = byte i cambiato almeno una volta
+    uint32_t count;
+    uint32_t changes;    // quante volte il contenuto è cambiato
+    int64_t first_us;
+    int64_t last_us;
+} monitor_id_t;
+
 void monitor_init(void);
+
+// Copia della tabella degli ID (non ordinata). Ritorna quante voci; *full = frame di ID nuovi persi.
+size_t monitor_copy_ids(monitor_id_t *out, size_t max, uint32_t *full);
 void monitor_on_frame(const twai_message_t *m, int64_t ts_us);
 
 // Filtro software sul log: si stampano solo i frame con (id & mask) == (filter & mask)

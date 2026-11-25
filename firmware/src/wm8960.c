@@ -24,6 +24,8 @@ static const char *TAG = "wm8960";
 #define R_ROUT1       0x03
 #define R_CLOCK1      0x04
 #define R_DACCTL1     0x05
+#define R_LDAC        0x0A
+#define R_RDAC        0x0B
 #define R_IFACE1      0x07
 #define R_CLOCK2      0x08
 #define R_IFACE2      0x09
@@ -39,11 +41,12 @@ static const char *TAG = "wm8960";
 #define R_PWR3        0x2F
 #define R_ADDCTL4     0x30
 #define R_CLASSD1     0x31
+#define R_CLASSD3     0x33
 #define R_PLLN        0x34
 #define R_PLLK1       0x35
 #define R_PLLK2       0x36
 #define R_PLLK3       0x37
-#define NREGS         56
+#define NREGS         WM8960_NREGS
 
 // Valori dopo il reset (datasheet; stessa tabella della libreria SparkFun)
 static const uint16_t s_defaults[NREGS] = {
@@ -69,6 +72,8 @@ static esp_err_t reg_write(uint8_t reg, uint16_t val)
     esp_err_t err = i2c_master_transmit(s_dev, buf, sizeof(buf), 50);
     if (err == ESP_OK && reg < NREGS) {
         s_reg[reg] = val & 0x1FF;
+    } else if (err != ESP_OK) {
+        s_st.i2c_errors++;
     }
     return err;
 }
@@ -251,6 +256,76 @@ esp_err_t wm8960_set_mic(bool on, int boost_db, int pga_db)
     return err;
 }
 
+esp_err_t wm8960_set_line_enable(bool on)
+{
+    if (!s_st.present) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    esp_err_t err = reg_bits(R_PWR2, 6, 5, on ? 3 : 0);  // LOUT1, ROUT1
+    xSemaphoreGiveRecursive(s_lock);
+    if (err == ESP_OK) {
+        s_st.line_on = on;
+    }
+    return err;
+}
+
+esp_err_t wm8960_set_speaker_boost(int dc, int ac)
+{
+    if (!s_st.present) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    dc = dc < 0 ? 0 : dc > 5 ? 5 : dc;
+    ac = ac < 0 ? 0 : ac > 5 ? 5 : ac;
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    esp_err_t err = reg_bits(R_CLASSD3, 5, 0, (uint16_t)((dc << 3) | ac));  // DCGAIN[5:3] ACGAIN[2:0]
+    xSemaphoreGiveRecursive(s_lock);
+    if (err == ESP_OK) {
+        s_st.spk_dc = dc;
+        s_st.spk_ac = ac;
+    }
+    return err;
+}
+
+esp_err_t wm8960_set_dac(int db, bool mute)
+{
+    if (!s_st.present) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (db > 0) db = 0;
+    if (db < -127) db = -127;
+    uint16_t v = (uint16_t)(0xFF + 2 * db);  // 0xFF = 0 dB, passi da 0,5 dB
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    esp_err_t err = reg_write(R_LDAC, v);
+    if (err == ESP_OK) err = reg_write(R_RDAC, (1 << 8) | v);  // DACVU: aggiorna entrambi
+    if (err == ESP_OK) err = reg_bit(R_DACCTL1, 3, mute);    // DACMU
+    xSemaphoreGiveRecursive(s_lock);
+    if (err == ESP_OK) {
+        s_st.dac_db = db;
+        s_st.dac_mute = mute;
+    }
+    return err;
+}
+
+esp_err_t wm8960_reg_write(uint8_t reg, uint16_t val)
+{
+    if (!s_st.present) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (reg >= NREGS) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    esp_err_t err = reg_write(reg, val);
+    xSemaphoreGiveRecursive(s_lock);
+    return err;
+}
+
+uint16_t wm8960_reg_get(uint8_t reg)
+{
+    return reg < NREGS ? s_reg[reg] : 0;
+}
+
 bool wm8960_present(void)
 {
     return s_st.present;
@@ -260,6 +335,8 @@ void wm8960_get_state(wm8960_state_t *st)
 {
     *st = s_st;
 }
+
+static esp_err_t attach(void);
 
 static esp_err_t configure(void)
 {
@@ -294,9 +371,62 @@ static esp_err_t configure(void)
     // riferimento verso la radio è la massa (condensatori C3/C4 sullo schema).
     ESP_RETURN_ON_ERROR(reg_bits(R_PWR2, 6, 5, 3), TAG, "out1 on");
     s_st.present = true;
+    s_st.line_on = true;
     ESP_RETURN_ON_ERROR(wm8960_set_line_volume(0), TAG, "volume");
     ESP_RETURN_ON_ERROR(wm8960_set_speaker(false, 0), TAG, "speaker");
+    ESP_RETURN_ON_ERROR(wm8960_set_speaker_boost(0, 0), TAG, "boost");
+    ESP_RETURN_ON_ERROR(wm8960_set_dac(0, false), TAG, "dac");
     return ESP_OK;
+}
+
+esp_err_t wm8960_reinit(void)
+{
+    if (!s_bus) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (attach() != ESP_OK) {  // non trovato all'avvio (filo lento?): si riprova qui
+        return ESP_ERR_NOT_FOUND;
+    }
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    uint32_t rate = s_st.rate ? s_st.rate : 44100;
+    uint32_t errors = s_st.i2c_errors;
+    memset(&s_st, 0, sizeof(s_st));
+    s_st.i2c_errors = errors;
+    esp_err_t err = configure();
+    if (err == ESP_OK && rate != 44100) {
+        err = apply_rate(rate);
+    }
+    xSemaphoreGiveRecursive(s_lock);
+    if (err != ESP_OK) {
+        s_st.present = false;
+    }
+    return err;
+}
+
+// Cerca il codec sul bus (qualche tentativo: dopo un reset può non essere ancora pronto) e lo aggiunge
+static esp_err_t attach(void)
+{
+    if (s_dev) {
+        return ESP_OK;
+    }
+    esp_err_t err = ESP_ERR_NOT_FOUND;
+    for (int i = 0; i < 5 && err != ESP_OK; i++) {
+        if (i) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+        err = i2c_master_probe(s_bus, WM8960_ADDR, 50);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "non risponde su I2C (SDA=%d SCL=%d, 0x%02X): uscita I2S senza codec", PIN_I2C_SDA, PIN_I2C_SCL,
+                 WM8960_ADDR);
+        return ESP_ERR_NOT_FOUND;
+    }
+    i2c_device_config_t dev_cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = WM8960_ADDR,
+        .scl_speed_hz = I2C_HZ,
+    };
+    return i2c_master_bus_add_device(s_bus, &dev_cfg, &s_dev);
 }
 
 esp_err_t wm8960_init(void)
@@ -311,17 +441,7 @@ esp_err_t wm8960_init(void)
         .flags.enable_internal_pullup = true,  // la breakout ha già 2k2: questi sono di riserva
     };
     ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus_cfg, &s_bus), TAG, "bus I2C");
-    if (i2c_master_probe(s_bus, WM8960_ADDR, 50) != ESP_OK) {
-        ESP_LOGW(TAG, "non risponde su I2C (SDA=%d SCL=%d, 0x%02X): uscita I2S senza codec", PIN_I2C_SDA, PIN_I2C_SCL,
-                 WM8960_ADDR);
-        return ESP_ERR_NOT_FOUND;
-    }
-    i2c_device_config_t dev_cfg = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address = WM8960_ADDR,
-        .scl_speed_hz = I2C_HZ,
-    };
-    ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(s_bus, &dev_cfg, &s_dev), TAG, "device");
+    ESP_RETURN_ON_ERROR(attach(), TAG, "codec");
 
     xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
     esp_err_t err = configure();

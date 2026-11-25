@@ -9,6 +9,7 @@
 #include "bt_audio.h"
 #include "can_bus.h"
 #include "console.h"
+#include "api.h"
 #include "esp_log.h"
 #include "monitor.h"
 #include "nvs_flash.h"
@@ -39,11 +40,14 @@ void app_main(void)
     ESP_ERROR_CHECK(can_bus_init());
     monitor_init();
     ESP_ERROR_CHECK(audio_out_init());
-    wm8960_init();  // dopo l'I2S: il codec è periferica e prende i clock dall'ESP32. Facoltativo.
+    if (wm8960_init() == ESP_OK) {  // dopo l'I2S: il codec è periferica e prende i clock dall'ESP32. Facoltativo.
+        codec_apply_settings();
+    }
     err = bt_audio_init(BT_DEVICE_NAME);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Bluetooth non avviato: %s (il CAN funziona lo stesso)", esp_err_to_name(err));
     }
     bme_emu_init();  // spento di default; trasmette solo con "emu on" + "normal"
+    api_init();      // righe "@{...}" per il cruscotto (host/): partono solo col comando "api on"
     console_start();
 }

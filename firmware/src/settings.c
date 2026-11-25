@@ -7,7 +7,7 @@
 
 static const char *TAG = "cfg";
 
-#define SETTINGS_VERSION 2
+#define SETTINGS_VERSION 3
 
 typedef struct {
     uint8_t version;
@@ -28,6 +28,13 @@ static void defaults(settings_t *c)
         .can_autostart = true,
         .emu_mode = EMU_OFF,
         .emu_log = false,
+        .line_db = 0,
+        .line_on = true,
+        .spk_on = false,
+        .spk_db = -10,
+        .spk_dc = 0,
+        .spk_ac = 0,
+        .dac_db = 0,
     };
 }
 

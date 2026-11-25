@@ -29,6 +29,7 @@ typedef struct {
     uint32_t tec, rec;       // contatori di errore del controller
     twai_state_t state;
     int err_n;               // ERR_N del TJA1055: 0 = guasto segnalato, 1 = ok, -1 = n/d
+    bool tja_active;         // TJA1055 in modo normale (STB_N=1 EN=1); false = standby
 } can_stats_t;
 
 typedef struct {
@@ -61,3 +62,17 @@ const uint32_t *can_bus_bitrates(size_t *n);
 uint32_t can_bus_autobaud(bus_id_t bus, uint32_t window_ms, can_probe_t *probes, size_t max, size_t *count);
 
 const char *can_bus_name(bus_id_t bus);
+
+// Prova del transceiver senza bus: controller in modo NO_ACK, frame con auto-ricezione. Ogni frame
+// esce da TXD, passa per il transceiver e deve tornare identico da RXD. TRASMETTE: solo al banco,
+// con il cavo staccato dall'auto. Lascia il bus fermo: il chiamante lo riavvia.
+typedef struct {
+    int rxd_idle;        // RXD a controller fermo, transceiver in modo normale (atteso 1 = recessivo)
+    int err_n_idle;      // ERR_N allo stesso momento
+    int sent, tx_ok, rx_ok, rx_bad;
+    uint32_t bus_errors, tec;
+    twai_state_t state;
+    int err_n;           // ERR_N dopo la prova
+} can_selftest_t;
+
+esp_err_t can_bus_selftest(bus_id_t bus, uint32_t bitrate, int count, can_selftest_t *r);

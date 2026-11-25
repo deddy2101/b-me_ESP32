@@ -15,6 +15,17 @@
 - Tabella partizioni: `board_build.partitions` in `platformio.ini` (PlatformIO ignora quella del sdkconfig).
 - Il baud della console (921600) lo imposta `ui.c`: `CONFIG_ESP_CONSOLE_UART_BAUDRATE` da solo non basta in IDF 5.5.
 
+## Cruscotto (`host/`)
+
+- Python, PySide6: `host/.venv/bin/bme gui` (`--sim` senza scheda); test `host/.venv/bin/python -m pytest -q`
+  (anche la GUI, offscreen). Screenshot di ogni pagina: `bme --sim gui --screenshot-dir <dir>`.
+- Stessa struttura di dummyEarPods: `proto/client/state/sim` senza Qt, `gui/` sopra. Protocollo in
+  `docs/cruscotto.md`: comandi testuali della console + righe `@{json}` di `firmware/src/api.c`.
+  Un campo nuovo nello stato va in `api.c`, nel simulatore (`sim.py`) e nella doc.
+- La seriale va aperta con DTR/RTS alti e senza HUPCL (`transport.open_serial`), altrimenti la
+  chiusura della porta resetta la DevKit.
+- Nella GUI ogni azione che può trasmettere sul CAN (modo normale, `send`, `emu on`) chiede conferma.
+
 ## Regole
 
 - **Niente trasmissioni sul CAN dell'auto senza conferma dell'utente.** Il default è listen-only.
@@ -34,11 +45,15 @@
   simboli di alimentazione.
 - I pin in `firmware/src/pins.h` devono coincidere con lo schema.
 
-## Stato (2026-11-15)
+## Stato (2026-11-25)
 
-Firmware di test scritto e compilato (devkit e d1mini), **mai provato su hardware**: sniffer
-(log candump, tabella ID, autobaud, filtro), slcan, Bluetooth A2DP/AVRCP, driver WM8960,
-emulatore Blue&Me (`bme_emu.c`, protocollo in `docs/protocollo.md`).
+Firmware di test scritto e compilato (devkit e d1mini): sniffer (log candump, tabella ID,
+autobaud, filtro), slcan, Bluetooth A2DP/AVRCP, driver WM8960, emulatore Blue&Me (`bme_emu.c`,
+protocollo in `docs/protocollo.md`), cruscotto (`api.c` + `host/`).
+Provato al banco (DevKit + WM8960, niente transceiver): Bluetooth con iPhone (metadati, comandi),
+audio in I2S fino al DAC (livelli visti dal cruscotto), I2C del codec, cruscotto. **Mai provati**:
+CAN, uscita cassa/linea all'ascolto, emulatore. L'iPhone non manda la posizione nel brano
+(`pos` resta -1).
 Schema KiCad pronto (ERC 0). Pezzi ordinati: TJA1055T/3, adattatori SO14, WM8960 SparkFun,
 cavo OBD a 16 pin. Prossimi passi: montaggio, prova sul banco, sniff in auto (vedi README).
 

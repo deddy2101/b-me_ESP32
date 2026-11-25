@@ -2,3 +2,6 @@
 #pragma once
 
 void console_start(void);
+
+// Applica al WM8960 le impostazioni salvate (volume linea, cassa, guadagni, DAC)
+void codec_apply_settings(void);

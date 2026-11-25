@@ -11,18 +11,7 @@
 
 #define MAX_IDS 256
 
-typedef struct {
-    uint32_t id;
-    bool ext;
-    bool rtr;
-    uint8_t len;
-    uint8_t data[8];
-    uint8_t changed;     // bit i = byte i cambiato almeno una volta
-    uint32_t count;
-    uint32_t changes;    // quante volte il contenuto è cambiato
-    int64_t first_us;
-    int64_t last_us;
-} id_entry_t;
+typedef monitor_id_t id_entry_t;
 
 static id_entry_t s_ids[MAX_IDS];
 static size_t s_nids;
@@ -179,6 +168,18 @@ void monitor_print_ids(void)
     if (full) {
         ui_printf("# tabella piena: %lu frame di ID nuovi non registrati\n", (unsigned long)full);
     }
+}
+
+size_t monitor_copy_ids(monitor_id_t *out, size_t max, uint32_t *full)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    size_t n = s_nids < max ? s_nids : max;
+    memcpy(out, s_ids, n * sizeof(id_entry_t));
+    if (full) {
+        *full = s_table_full;
+    }
+    xSemaphoreGive(s_lock);
+    return n;
 }
 
 void monitor_clear_ids(void)

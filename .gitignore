@@ -14,3 +14,5 @@ __pycache__/
 fp-info-cache
 _autosave-*
 *.lck
+*.egg-info/
+.pytest_cache/

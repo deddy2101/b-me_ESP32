@@ -1,4 +1,4 @@
-// Da dummyEarPods/fw-bt (deddy2101), invariato salvo questo commento.
+// Da dummyEarPods/fw-bt (deddy2101). Aggiunti per il cruscotto: tono di prova, muto, livelli di picco.
 // Uscita audio: I2S master verso il DAC (PCM5102A). Il clock resta sempre attivo e si manda silenzio
 // quando non c'è musica, così il bridge non deve gestire clock che spariscono.
 #pragma once
@@ -28,6 +28,23 @@ typedef struct {
     uint32_t pushed_bytes;
     uint32_t overruns;   // dati persi per buffer pieno
     uint32_t underruns;  // volte che il buffer si è svuotato durante la riproduzione
+    uint32_t buffered;   // byte nel buffer in questo momento
+    uint32_t buffer_size;
+    bool playing;        // sta mandando musica (non silenzio né tono)
 } audio_out_stats_t;
 
 void audio_out_get_stats(audio_out_stats_t *s);
+
+// Tono di prova al posto della musica: frequenza in Hz (0 = spento), livello in dBFS (<= 0),
+// canali: bit 0 = sinistro, bit 1 = destro. La musica in arrivo intanto viene scartata.
+void audio_out_set_tone(uint32_t hz, int dbfs, uint8_t channels);
+void audio_out_get_tone(uint32_t *hz, int *dbfs, uint8_t *channels);
+
+// Muto: al DAC va silenzio (il buffer continua a svuotarsi, così si resta in sincronia)
+void audio_out_set_mute(bool on);
+bool audio_out_get_mute(void);
+bool audio_out_get_apply_volume(void);
+uint8_t audio_out_get_volume(void);
+
+// Picco dei campioni mandati al DAC (0..32767) da quando è stato letto l'ultima volta
+void audio_out_take_peaks(uint16_t *left, uint16_t *right);

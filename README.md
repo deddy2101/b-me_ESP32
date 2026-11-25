@@ -13,7 +13,8 @@ hardware. Di default non trasmette nulla sul CAN: l'emulatore è spento e il CAN
 | cartella | cosa |
 |---|---|
 | `firmware/` | PlatformIO + ESP-IDF 5.5 (ESP32 classico). Sniffer CAN, slcan, Bluetooth, emulatore Blue&Me. `test/`: test della codifica del testo sul PC |
-| `docs/` | handoff, hardware, [protocollo](docs/protocollo.md) dell'emulatore |
+| `host/` | cruscotto di debug per il PC (PySide6) e riga di comando `bme`, con simulatore: [docs/cruscotto.md](docs/cruscotto.md) |
+| `docs/` | handoff, hardware, [protocollo](docs/protocollo.md) dell'emulatore, [cruscotto](docs/cruscotto.md) |
 | `hardware/` | schema KiCad (`bme-interface/`) e lo script che lo genera e lo verifica |
 | `tools/` | `slcan-up.sh`: l'ESP32 come interfaccia SocketCAN `can0` |
 
@@ -69,11 +70,23 @@ cansniffer -c can0
 `O` apre in listen-only. Per permettere di trasmettere da SocketCAN serve `slcan tx on` dalla
 console monitor.
 
+### Cruscotto
+
+```sh
+cd host && python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+.venv/bin/bme gui          # oppure: .venv/bin/bme --sim gui (senza scheda)
+```
+
+Il cruscotto controlla Bluetooth, audio, codec (compresi i registri), CAN, traffico ed emulatore.
+Usa i comandi della console e le righe `@{json}` che il firmware manda dopo `api on`: vedi
+[docs/cruscotto.md](docs/cruscotto.md). Aprire o chiudere il cruscotto non resetta la scheda.
+
 ### Bluetooth e audio
 
 Il telefono vede «Panda BT» come dispositivo audio da auto. L'audio esce in I2S verso il codec
 WM8960 (uscita di linea verso la radio). Comandi: `codec`, `codec vol <dB>`, `codec spk on`
-(cassa del banco), `codec mic on`.
+(cassa del banco), `codec mic on`, `audio tone 1000 -12` (tono di prova), `audio` (livelli).
+Le impostazioni del codec restano salvate.
 Titolo, artista, album e posizione compaiono sulla console (`[bt] ...`). Sono i dati che poi
 andranno sul quadro tramite 0x0A394021.
 

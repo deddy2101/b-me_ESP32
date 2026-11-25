@@ -27,6 +27,8 @@ static bus_id_t s_bus;
 static uint32_t s_bitrate;
 static bool s_listen_only;
 static volatile uint32_t s_rx_frames;
+static volatile bool s_capture;            // self-test: il prossimo frame ricevuto va in s_captured
+static twai_message_t s_captured;
 
 static const uint32_t s_rates[] = {50000, 125000, 500000, 100000, 250000, 83333, 33333, 800000, 1000000};
 
@@ -87,8 +89,11 @@ static void set_out(int pin, int level)
 // recessivo (più R5 di pull-up sullo schema).
 // Ordine dei cambi: salendo prima STB_N poi EN, scendendo prima EN poi STB_N, così non si passa
 // mai da "go-to-sleep" (STB_N=0 EN=1), che spegnerebbe l'INH.
+static volatile bool s_tja_active;
+
 static void tja1055_mode(bool active)
 {
+    s_tja_active = active;
     if (active) {
         set_out(PIN_BCAN_STB, 1);
         set_out(PIN_BCAN_EN, 1);
@@ -148,6 +153,10 @@ static void rx_task(void *arg)
             continue;
         }
         s_rx_frames++;
+        if (s_capture) {
+            s_captured = m;
+            s_capture = false;
+        }
         led = !led;
         set_out(PIN_STATUS_LED, led);
         if (!s_mute_cb) {
@@ -164,8 +173,9 @@ static void rx_task(void *arg)
 
 // ---------------------------------------------------------------- start/stop
 
-static esp_err_t start_locked(bus_id_t bus, uint32_t bitrate, bool listen_only)
+static esp_err_t start_mode_locked(bus_id_t bus, uint32_t bitrate, twai_mode_t mode)
 {
+    bool listen_only = mode == TWAI_MODE_LISTEN_ONLY;
     twai_timing_config_t t;
     if (!can_bus_timing(bitrate, &t)) {
         return ESP_ERR_INVALID_ARG;
@@ -178,7 +188,7 @@ static esp_err_t start_locked(bus_id_t bus, uint32_t bitrate, bool listen_only)
     idle_tx_pins();
     tja1055_mode(bus == BUS_B);
 
-    twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT(tx, rx, listen_only ? TWAI_MODE_LISTEN_ONLY : TWAI_MODE_NORMAL);
+    twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT(tx, rx, mode);
     g.rx_queue_len = RX_QUEUE_LEN;
     g.tx_queue_len = listen_only ? 0 : 16;
     g.alerts_enabled = TWAI_ALERT_NONE;
@@ -200,6 +210,11 @@ static esp_err_t start_locked(bus_id_t bus, uint32_t bitrate, bool listen_only)
     s_rx_frames = 0;
     s_running = true;
     return ESP_OK;
+}
+
+static esp_err_t start_locked(bus_id_t bus, uint32_t bitrate, bool listen_only)
+{
+    return start_mode_locked(bus, bitrate, listen_only ? TWAI_MODE_LISTEN_ONLY : TWAI_MODE_NORMAL);
 }
 
 static void stop_locked(void)
@@ -283,6 +298,71 @@ void can_bus_get_stats(can_stats_t *st)
     }
     xSemaphoreGive(s_lock);
     st->err_n = PIN_BCAN_ERR >= 0 ? gpio_get_level(PIN_BCAN_ERR) : -1;
+    st->tja_active = s_tja_active;
+}
+
+// ---------------------------------------------------------------- self-test
+
+esp_err_t can_bus_selftest(bus_id_t bus, uint32_t bitrate, int count, can_selftest_t *r)
+{
+    memset(r, 0, sizeof(*r));
+    int rx = bus == BUS_B ? PIN_BCAN_RX : PIN_CCAN_RX;
+    s_mute_cb = true;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    stop_locked();
+    // A controller fermo: livelli a riposo con il transceiver in modo normale
+    tja1055_mode(bus == BUS_B);
+    if (rx >= 0) {
+        gpio_set_direction(rx, GPIO_MODE_INPUT);
+    }
+    vTaskDelay(pdMS_TO_TICKS(5));
+    r->rxd_idle = rx >= 0 ? gpio_get_level(rx) : -1;
+    r->err_n_idle = PIN_BCAN_ERR >= 0 ? gpio_get_level(PIN_BCAN_ERR) : -1;
+    esp_err_t err = start_mode_locked(bus, bitrate, TWAI_MODE_NO_ACK);
+    xSemaphoreGive(s_lock);
+    if (err != ESP_OK) {
+        s_mute_cb = false;
+        return err;
+    }
+    for (int i = 0; i < count; i++) {
+        twai_message_t m = {0};
+        m.extd = 1;
+        m.self = 1;  // auto-ricezione: il frame torna dal transceiver
+        m.identifier = 0x1BEE0000u | (uint32_t)i;
+        m.data_length_code = 8;
+        const uint8_t pattern[8] = {0x55, 0xAA, 0x00, 0xFF, 0x0F, 0xF0, 0x33, (uint8_t)i};
+        memcpy(m.data, pattern, 8);
+        s_captured = (twai_message_t){0};
+        s_capture = true;
+        r->sent++;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        esp_err_t e = twai_transmit(&m, pdMS_TO_TICKS(100));
+        xSemaphoreGive(s_lock);
+        if (e == ESP_OK) {
+            r->tx_ok++;
+        }
+        for (int w = 0; w < 50 && s_capture; w++) {
+            vTaskDelay(pdMS_TO_TICKS(2));
+        }
+        if (!s_capture) {
+            if (s_captured.identifier == m.identifier && s_captured.data_length_code == 8 &&
+                !memcmp(s_captured.data, m.data, 8)) {
+                r->rx_ok++;
+            } else {
+                r->rx_bad++;
+            }
+        }
+        s_capture = false;
+    }
+    can_stats_t st;
+    can_bus_get_stats(&st);
+    r->bus_errors = st.bus_errors;
+    r->tec = st.tec;
+    r->state = st.state;
+    r->err_n = st.err_n;
+    can_bus_stop();
+    s_mute_cb = false;
+    return ESP_OK;
 }
 
 // ---------------------------------------------------------------- autobaud

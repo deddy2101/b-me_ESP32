@@ -34,15 +34,38 @@ esp_err_t wm8960_set_speaker(bool on, int db);
 // su entrambi i canali.
 esp_err_t wm8960_set_mic(bool on, int boost_db, int pga_db);
 
+// Uscita di linea accesa/spenta (alimentazione di OUT1 = HPL/HPR)
+esp_err_t wm8960_set_line_enable(bool on);
+
+// Guadagno della classe D (R51): codici 0..5 = 1,00 / 1,27 / 1,40 / 1,52 / 1,67 / 1,80 ×.
+// DC va scelto in base a SPKVDD/AVDD (5 V / 3,3 V -> 1,52 = codice 3); AC alza il volume.
+esp_err_t wm8960_set_speaker_boost(int dc, int ac);
+
+// Volume digitale del DAC (da -127 a 0 dB, passi da 0,5 dB arrotondati a 1 dB) e muto del DAC
+esp_err_t wm8960_set_dac(int db, bool mute);
+
+// Registri: scrittura grezza (aggiorna anche la copia) e lettura della copia (il chip non si legge)
+#define WM8960_NREGS 56
+esp_err_t wm8960_reg_write(uint8_t reg, uint16_t val);
+uint16_t wm8960_reg_get(uint8_t reg);
+
+// Reset del chip e configurazione da capo (stato come all'accensione)
+esp_err_t wm8960_reinit(void);
+
 typedef struct {
     bool present;
     uint32_t rate;
     int line_db;
+    bool line_on;
     bool speaker;
     int speaker_db;
+    int spk_dc, spk_ac;
+    int dac_db;
+    bool dac_mute;
     bool mic;
     int mic_boost_db;
     int mic_pga_db;
+    uint32_t i2c_errors;
 } wm8960_state_t;
 
 void wm8960_get_state(wm8960_state_t *st);
