@@ -83,10 +83,18 @@ Usa i comandi della console e le righe `@{json}` che il firmware manda dopo `api
 
 ### Bluetooth e audio
 
-Il telefono vede «Panda BT» come dispositivo audio da auto. L'audio esce in I2S verso il codec
+Il telefono vede «deddas Panda» come dispositivo audio da auto. L'audio esce in I2S verso il codec
 WM8960 (uscita di linea verso la radio). Comandi: `codec`, `codec vol <dB>`, `codec spk on`
 (cassa del banco), `codec mic on`, `audio tone 1000 -12` (tono di prova), `audio` (livelli).
 Le impostazioni del codec restano salvate.
+
+Accoppiamento: «deddas Panda» è visibile per **3 minuti dall'accensione** (o dopo `bt discover on`);
+poi accetta solo i telefoni già accoppiati. Si usa il confronto numerico: il codice di 6 cifre
+compare sul telefono, in console e, con l'emulatore attivo, **sul quadro** («PIN 123456»). Di
+default l'ESP32 accetta e si conferma sul telefono; con `bt pin manual` serve anche SOURCE/OK al
+volante (MUTE/ESC rifiuta) o `bt pin ok`. Tiene **al massimo 5 telefoni**: al sesto cancella quello
+usato meno di recente (`bt phones` li elenca). All'accensione prova a ricollegarsi ai telefoni
+salvati, dal più recente.
 Titolo, artista, album e posizione compaiono sulla console (`[bt] ...`). Sono i dati che poi
 andranno sul quadro tramite 0x0A394021.
 

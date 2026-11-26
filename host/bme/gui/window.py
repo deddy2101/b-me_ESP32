@@ -448,7 +448,7 @@ class PlayerPage(QWidget):
                                    f"{bt.get('bonded', 0)} telefoni accoppiati")
         else:
             self.conn_info.setText(f"{bt.get('bonded', 0)} telefoni accoppiati · "
-                                   f"{'visibile come «Panda BT»' if bt.get('disc') else 'non visibile'}")
+                                   f"{'visibile come «deddas Panda»' if bt.get('disc') else 'non visibile'}")
         self.b_disc.setEnabled(conn)
         self.b_conn.setEnabled(not conn and bt.get("bonded", 0) > 0)
         self.discover.set_state(bool(bt.get("disc")) or (conn and self.discover.isChecked()))

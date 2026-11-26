@@ -252,7 +252,12 @@ static void on_buttons(const twai_message_t *m)
         // I tasti comandano il telefono solo se la radio è sulla sorgente Blue&Me (o se non lo sappiamo)
         bool ours = t.connected && s_st.radio_bm != 0;
         const char *action = NULL;
-        if (ours && bit == BME_BTN_UP) {
+        if (t.pair_wait && (bit == BME_BTN_SOURCE || bit == BME_BTN_MUTE)) {
+            // accoppiamento in modo manuale: SOURCE/OK conferma, MUTE/ESC rifiuta
+            bool ok = bit == BME_BTN_SOURCE;
+            bt_audio_pair_reply(ok);
+            action = ok ? "accoppiamento confermato" : "accoppiamento rifiutato";
+        } else if (ours && bit == BME_BTN_UP) {
             bt_audio_cmd(BT_CMD_NEXT);
             action = "brano successivo";
         } else if (ours && bit == BME_BTN_DOWN) {
@@ -378,6 +383,14 @@ static void periodic(int64_t now)
     }
     memcpy(folder, s_folder, sizeof(folder));
     taskEXIT_CRITICAL(&s_text_mux);
+    // Accoppiamento in corso: il codice al posto del brano (come il Blue&Me, che lo mostrava sul quadro)
+    if (t.pair_pin >= 0) {
+        t.connected = true;
+        t.pos_ms = BT_POS_UNKNOWN;
+        strlcpy(folder, "BLUETOOTH", sizeof(folder));
+        strlcpy(t.artist, t.pair_wait ? "PREMI OK" : "CONFERMA TEL", sizeof(t.artist));
+        snprintf(t.title, sizeof(t.title), "PIN %06ld", (long)t.pair_pin);
+    }
     // "album" = l'album del brano dal telefono; "blank" = campo vuoto senza il codice di fine
     // (con la cartella vuota il quadro scrive "FOLDER")
     if (!strcmp(folder, "album")) {

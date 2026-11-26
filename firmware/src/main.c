@@ -18,7 +18,7 @@
 #include "wm8960.h"
 
 #ifndef BT_DEVICE_NAME
-#define BT_DEVICE_NAME "Panda BT"
+#define BT_DEVICE_NAME "deddas Panda"
 #endif
 
 static const char *TAG = "main";

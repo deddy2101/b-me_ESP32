@@ -64,7 +64,8 @@ Campi di `st`:
 - `up`, `heap`, `heap_min`: millisecondi dall'avvio e heap libero (attuale e minimo).
 - `bt`: `conn`, `strm`, `avrc`, `peer`, `mac`, `play` (0 fermo, 1 play, 2 pausa, 3/4 avanti/indietro
   veloce), `title`, `artist`, `album`, `dur`/`pos` in ms (-1 se non noti), `rate`, `vol` (0..127),
-  `vol_sync` (il telefono usa il volume assoluto), `disc` (visibile), `bonded`.
+  `vol_sync` (il telefono usa il volume assoluto), `disc` (visibile), `bonded`,
+  `pin` (codice dell'accoppiamento in corso, -1 se nessuno), `pin_wait` (codice in attesa di conferma).
 - `au`: `rate`, `pushed`/`over`/`under` (byte ricevuti, scarti per buffer pieno, svuotamenti),
   `buf`/`buf_size`, `playing`, `peak_l`/`peak_r` (picco 0..32767 da una riga all'altra), `tone`
   (Hz, 0 = spento), `tone_db`, `tone_ch` (1 L, 2 R, 3 entrambi), `mute`, `swvol`.

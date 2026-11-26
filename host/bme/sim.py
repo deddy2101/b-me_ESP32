@@ -117,7 +117,7 @@ class SimDevice:
                    "album": album if self.connected else "", "dur": dur if self.connected else -1,
                    "pos": int(self.pos) if self.connected else -1, "rate": 44100 if self.connected else 0,
                    "vol": self.bt_vol, "vol_sync": self.connected, "disc": self.discoverable and not self.connected,
-                   "bonded": 1},
+                   "bonded": 1, "pin": -1, "pin_wait": False},
             "au": {"rate": 44100, "pushed": self.pushed, "over": 0, "under": self.under,
                    "buf": random.randint(7000, 16000) if playing else 0, "buf_size": 24576, "playing": playing,
                    "peak_l": pl, "peak_r": pr, "tone": hz, "tone_db": tdb, "tone_ch": tch, "mute": self.mute,

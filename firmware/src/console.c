@@ -107,7 +107,9 @@ static void cmd_help(void)
         "#  bt hold ff|rew | bt release ff|rew   avanti/indietro veloce tenendo premuto\n"
         "#  bt vol <0-127>         volume assoluto AVRCP (lo vede anche il telefono)\n"
         "#  bt disconnect|connect  stacca il telefono / richiama l'ultimo\n"
-        "#  bt discover on|off     visibile per l'accoppiamento\n"
+        "#  bt discover on|off     visibile per l'accoppiamento (3 minuti; all'accensione da solo)\n"
+        "#  bt pin [auto|manual|ok|no]  codice sul quadro: conferma sul telefono o anche con OK\n"
+        "#  bt phones              telefoni salvati (max 5, al sesto si toglie il meno recente)\n"
         "#  bt swvol on|off        applica il volume ai campioni (di solito lo fa la radio)\n"
         "#  bt forget|quiet|verbose\n"
         "#  audio                  buffer, picchi, tono\n"
@@ -353,9 +355,41 @@ static void cmd_bt(int argc, char **argv)
     else if (!strcmp(arg, "discover") && argc >= 3) bt_audio_set_discoverable(on_arg(argv[2]));
     else if (!strcmp(arg, "swvol") && argc >= 3) audio_out_set_apply_volume(on_arg(argv[2]));
     else if (!strcmp(arg, "forget")) { bt_audio_forget_all(); ui_printf("[bt] accoppiamenti cancellati\n"); }
+    else if (!strcmp(arg, "pin")) {
+        const char *a = argc >= 3 ? argv[2] : "";
+        if (!strcmp(a, "ok") || !strcmp(a, "no")) {
+            err = bt_audio_pair_reply(!strcmp(a, "ok"));
+            if (err == ESP_ERR_INVALID_STATE) {
+                ui_printf("[bt] nessun codice da confermare\n");
+                return;
+            }
+        } else if (!strcmp(a, "auto") || !strcmp(a, "manual")) {
+            bt_audio_set_pair_manual(!strcmp(a, "manual"));
+        }
+        bt_track_t t;
+        bt_audio_get(&t);
+        ui_printf("[bt] conferma %s", bt_audio_get_pair_manual() ? "manuale (OK al volante o bt pin ok)" : "automatica (sul telefono)");
+        if (t.pair_pin >= 0) {
+            ui_printf(", codice %06ld%s", (long)t.pair_pin, t.pair_wait ? " in attesa" : "");
+        }
+        ui_printf("\n");
+        return;
+    }
+    else if (!strcmp(arg, "phones")) {
+        uint8_t ph[BT_MAX_PHONES][6];
+        int n = bt_audio_phones(ph, BT_MAX_PHONES);
+        bt_track_t t;
+        bt_audio_get(&t);
+        ui_printf("[bt] %d accoppiati (max %d), dal più recente:\n", t.bonded, BT_MAX_PHONES);
+        for (int i = 0; i < n; i++) {
+            ui_printf("[bt]  %d. %02X:%02X:%02X:%02X:%02X:%02X%s\n", i + 1, ph[i][0], ph[i][1], ph[i][2], ph[i][3],
+                      ph[i][4], ph[i][5], t.connected && !memcmp(ph[i], t.peer_mac, 6) ? "  (collegato)" : "");
+        }
+        return;
+    }
     else if (!strcmp(arg, "quiet")) bt_audio_set_verbose(false);
     else if (!strcmp(arg, "verbose")) bt_audio_set_verbose(true);
-    else { ui_printf("# bt play|pause|stop|next|prev|volup|voldown|ff|rew|hold|release|vol|disconnect|connect|discover|swvol|forget\n"); return; }
+    else { ui_printf("# bt play|pause|stop|next|prev|volup|voldown|ff|rew|hold|release|vol|disconnect|connect|discover|pin|phones|swvol|forget\n"); return; }
     if (err != ESP_OK) {
         ui_printf("[bt] comando non inviato: %s\n", err == ESP_ERR_INVALID_STATE ? "telefono non collegato" : esp_err_to_name(err));
     }

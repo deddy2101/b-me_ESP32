@@ -10,6 +10,8 @@
 
 #define BT_META_MAX   64
 #define BT_POS_UNKNOWN 0xFFFFFFFFu
+#define BT_MAX_PHONES 5           // come il Blue&Me: al sesto si cancella quello usato meno di recente
+#define BT_DISCOVER_WINDOW_S 180  // visibile per l'accoppiamento per 3 minuti dall'accensione
 
 typedef enum {
     BT_PLAY_STOPPED = 0,
@@ -37,6 +39,8 @@ typedef struct {
     bool vol_sync;         // il telefono segue il volume assoluto (ha registrato la notifica)
     bool discoverable;     // visibile per l'accoppiamento quando nessuno è collegato
     int bonded;            // telefoni accoppiati salvati
+    int32_t pair_pin;      // codice dell'accoppiamento in corso (6 cifre), -1 = nessuno
+    bool pair_wait;        // codice in attesa di conferma (modo manuale)
 } bt_track_t;
 
 typedef enum {
@@ -63,6 +67,14 @@ esp_err_t bt_audio_hold(bt_cmd_t cmd, bool down);
 void bt_audio_set_volume(uint8_t volume);
 esp_err_t bt_audio_disconnect(void);
 esp_err_t bt_audio_connect_last(void);
+// on: visibile per BT_DISCOVER_WINDOW_S secondi (poi solo i telefoni già accoppiati)
 void bt_audio_set_discoverable(bool on);
+// Accoppiamento con confronto numerico: il codice va sul quadro. auto = l'ESP32 accetta subito
+// (si conferma sul telefono), manuale = aspetta bt_audio_pair_reply (tasto OK al volante, console)
+void bt_audio_set_pair_manual(bool manual);
+bool bt_audio_get_pair_manual(void);
+esp_err_t bt_audio_pair_reply(bool accept);
+// Telefoni salvati, dal più recente: ritorna quanti, mac in out (max BT_MAX_PHONES)
+int bt_audio_phones(uint8_t out[][6], int max);
 // Stampa su console i cambi di brano e di posizione (default: sì)
 void bt_audio_set_verbose(bool on);

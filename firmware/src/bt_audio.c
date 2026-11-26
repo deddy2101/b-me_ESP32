@@ -11,6 +11,7 @@
 #include "esp_check.h"
 #include "esp_gap_bt_api.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -39,34 +40,147 @@ static struct {
     bool vol_capable;    // il telefono ha registrato almeno una volta la notifica del volume
     bool allow_discover;
     int hold_key;        // tasto tenuto premuto: niente rilascio automatico (-1 = nessuno)
+    int64_t discover_until_ms;  // fine della finestra di visibilità
+    int32_t pair_pin;    // -1 = nessun accoppiamento in corso
+    uint8_t pair_bda[6];
+    bool pair_wait;      // CFM_REQ non ancora risposto (modo manuale)
+    bool pair_manual;
+    int64_t pair_until_ms;  // il codice resta sul quadro fino a qui
 } s;
 
 static SemaphoreHandle_t s_lock;
 #define LOCK()   xSemaphoreTakeRecursive(s_lock, portMAX_DELAY)
 #define UNLOCK() xSemaphoreGiveRecursive(s_lock)
 
-// ---------------------------------------------------------------- ultimo telefono (NVS)
+#define PAIR_SHOW_MS   30000  // il codice resta sul quadro al massimo 30 s
+#define PAIR_DONE_MS   3000   // ...e 3 s dopo la fine dell'accoppiamento
+#define RECONNECT_TRY_MS 12000
 
-static bool last_peer_get(uint8_t addr[6])
+static int64_t now_ms(void)
+{
+    return esp_timer_get_time() / 1000;
+}
+
+// ---------------------------------------------------------------- telefoni salvati (NVS)
+// "lru": i mac dei telefoni, dal più recente. Con "last" delle versioni precedenti si parte da lì.
+
+#define LRU_MAX (BT_MAX_PHONES + 3)
+
+static int lru_load(uint8_t list[LRU_MAX][6])
 {
     nvs_handle_t h;
     if (nvs_open("bt", NVS_READONLY, &h) != ESP_OK) {
-        return false;
+        return 0;
     }
-    size_t len = 6;
-    bool ok = nvs_get_blob(h, "last", addr, &len) == ESP_OK && len == 6;
+    size_t len = LRU_MAX * 6;
+    int n = 0;
+    if (nvs_get_blob(h, "lru", list, &len) == ESP_OK) {
+        n = (int)(len / 6);
+    } else {
+        len = 6;
+        n = nvs_get_blob(h, "last", list[0], &len) == ESP_OK && len == 6;
+    }
     nvs_close(h);
-    return ok;
+    return n;
 }
 
-static void last_peer_set(const uint8_t addr[6])
+static void lru_save(uint8_t list[LRU_MAX][6], int n)
 {
     nvs_handle_t h;
     if (nvs_open("bt", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_blob(h, "last", addr, 6);
+        if (n > 0) {
+            nvs_set_blob(h, "lru", list, (size_t)n * 6);
+        } else {
+            nvs_erase_key(h, "lru");
+        }
+        nvs_erase_key(h, "last");
         nvs_commit(h);
         nvs_close(h);
     }
+}
+
+static int lru_find(uint8_t list[LRU_MAX][6], int n, const uint8_t addr[6])
+{
+    for (int i = 0; i < n; i++) {
+        if (!memcmp(list[i], addr, 6)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// addr in cima (add) o fuori dalla lista
+static void lru_update(const uint8_t addr[6], bool add)
+{
+    uint8_t list[LRU_MAX][6];
+    int n = lru_load(list);
+    int i = lru_find(list, n, addr);
+    if (i >= 0) {
+        memmove(list[i], list[i + 1], (size_t)(n - i - 1) * 6);
+        n--;
+    }
+    if (add) {
+        memmove(list[1], list[0], (size_t)(n < LRU_MAX ? n : LRU_MAX - 1) * 6);
+        memcpy(list[0], addr, 6);
+        n = n < LRU_MAX ? n + 1 : LRU_MAX;
+    }
+    lru_save(list, n);
+}
+
+static bool last_peer_get(uint8_t addr[6])
+{
+    uint8_t list[LRU_MAX][6];
+    if (lru_load(list) == 0) {
+        return false;
+    }
+    memcpy(addr, list[0], 6);
+    return true;
+}
+
+// Al massimo BT_MAX_PHONES accoppiati: si tolgono prima quelli che non sono nella lista, poi i
+// meno recenti. Mai il telefono collegato.
+static void enforce_limit(void)
+{
+    int n = esp_bt_gap_get_bond_device_num();
+    if (n <= BT_MAX_PHONES) {
+        return;
+    }
+    esp_bd_addr_t *bonds = malloc(sizeof(esp_bd_addr_t) * n);
+    if (!bonds || esp_bt_gap_get_bond_device_list(&n, bonds) != ESP_OK) {
+        free(bonds);
+        return;
+    }
+    uint8_t list[LRU_MAX][6];
+    int ln = lru_load(list);
+    while (n > BT_MAX_PHONES) {
+        int victim = -1, worst = -1;
+        for (int i = 0; i < n; i++) {
+            if (s.t.connected && !memcmp(bonds[i], s.peer, 6)) {
+                continue;
+            }
+            int rank = lru_find(list, ln, bonds[i]);
+            rank = rank < 0 ? LRU_MAX : rank;  // non in lista = il più vecchio
+            if (rank > worst) {
+                worst = rank;
+                victim = i;
+            }
+        }
+        if (victim < 0) {
+            break;
+        }
+        uint8_t *v = bonds[victim];
+        ui_printf("[bt] troppi telefoni: cancello %02X:%02X:%02X:%02X:%02X:%02X\n", v[0], v[1], v[2], v[3], v[4], v[5]);
+        esp_bt_gap_remove_bond_device(v);
+        int li = lru_find(list, ln, v);
+        if (li >= 0) {
+            memmove(list[li], list[li + 1], (size_t)(ln - li - 1) * 6);
+            ln--;
+        }
+        memmove(bonds[victim], bonds[victim + 1], (size_t)(n - victim - 1) * sizeof(esp_bd_addr_t));
+        n--;
+    }
+    lru_save(list, ln);
+    free(bonds);
 }
 
 // ---------------------------------------------------------------- dispatch dei callback
@@ -161,19 +275,57 @@ static void print_pos(void)
 
 // ---------------------------------------------------------------- GAP
 
+static bool discoverable_now(void)
+{
+    return !s.t.connected && s.allow_discover && now_ms() < s.discover_until_ms;
+}
+
 static void apply_scan_mode(void)
 {
-    bool disc = !s.t.connected && s.allow_discover;
+    static int last = -1;
+    bool disc = discoverable_now();
+    if (disc != last) {
+        if (last >= 0) {
+            ui_printf("[bt] %s\n", disc ? "visibile per l'accoppiamento" : "non più visibile (solo telefoni accoppiati)");
+        }
+        last = disc;
+    }
     esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, disc ? ESP_BT_GENERAL_DISCOVERABLE : ESP_BT_NON_DISCOVERABLE);
+}
+
+static void pair_start(const uint8_t bda[6], uint32_t pin, bool wait)
+{
+    LOCK();
+    memcpy(s.pair_bda, bda, 6);
+    s.pair_pin = (int32_t)(pin % 1000000);
+    s.pair_wait = wait;
+    s.pair_until_ms = now_ms() + PAIR_SHOW_MS;
+    UNLOCK();
+    ui_printf("[bt] accoppiamento: codice %06lu%s\n", (unsigned long)(pin % 1000000),
+              wait ? " (bt pin ok / bt pin no per confermare)" : ", conferma sul telefono");
 }
 
 static void gap_work(uint16_t event, void *param)
 {
     esp_bt_gap_cb_param_t *p = param;
     switch (event) {
+    case ESP_BT_GAP_CFM_REQ_EVT:
+        pair_start(p->cfm_req.bda, p->cfm_req.num_val, s.pair_manual);
+        break;
+    case ESP_BT_GAP_KEY_NOTIF_EVT:
+        pair_start(p->key_notif.bda, p->key_notif.passkey, false);
+        break;
     case ESP_BT_GAP_AUTH_CMPL_EVT:
+        LOCK();
+        s.pair_wait = false;
+        if (s.pair_pin >= 0) {
+            s.pair_until_ms = now_ms() + PAIR_DONE_MS;
+        }
+        UNLOCK();
         if (p->auth_cmpl.stat == ESP_BT_STATUS_SUCCESS) {
             ui_printf("[bt] accoppiato con '%s'\n", p->auth_cmpl.device_name);
+            lru_update(p->auth_cmpl.bda, true);
+            enforce_limit();
         } else {
             ui_printf("[bt] autenticazione fallita: %d\n", p->auth_cmpl.stat);
         }
@@ -195,8 +347,14 @@ static void gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param)
 {
     switch (event) {
     case ESP_BT_GAP_CFM_REQ_EVT:
-        esp_bt_gap_ssp_confirm_reply(param->cfm_req.bda, true);  // Just Works
+        // Confronto numerico: il codice va sul quadro; in automatico si accetta subito e
+        // l'utente conferma sul telefono dopo averlo confrontato
+        if (!s.pair_manual) {
+            esp_bt_gap_ssp_confirm_reply(param->cfm_req.bda, true);
+        }
+        work_post(gap_work, event, param, sizeof(*param), false);
         break;
+    case ESP_BT_GAP_KEY_NOTIF_EVT:
     case ESP_BT_GAP_AUTH_CMPL_EVT:
     case ESP_BT_GAP_READ_REMOTE_NAME_EVT:
         work_post(gap_work, event, param, sizeof(*param), false);
@@ -228,20 +386,32 @@ static void reset_track(void)
     s.t.pos_ms = BT_POS_UNKNOWN;
 }
 
+// All'accensione: i telefoni salvati, dal più recente, finché uno risponde
+static void reconnect_task(void *arg)
+{
+    vTaskDelay(pdMS_TO_TICKS(RECONNECT_DELAY_MS));
+    uint8_t list[LRU_MAX][6];
+    int n = lru_load(list);
+    for (int i = 0; i < n && i < BT_MAX_PHONES && !s.t.connected; i++) {
+        ui_printf("[bt] riconnessione a %02X:%02X:%02X:%02X:%02X:%02X (%d/%d)\n", list[i][0], list[i][1],
+                  list[i][2], list[i][3], list[i][4], list[i][5], i + 1, n);
+        if (esp_a2d_sink_connect(list[i]) != ESP_OK) {
+            continue;
+        }
+        for (int t = 0; t < RECONNECT_TRY_MS / 500 && !s.t.connected; t++) {
+            vTaskDelay(pdMS_TO_TICKS(500));
+        }
+    }
+    vTaskDelete(NULL);
+}
+
 static void a2d_work(uint16_t event, void *param)
 {
     esp_a2d_cb_param_t *p = param;
     switch (event) {
     case ESP_A2D_PROF_STATE_EVT:
         if (p->a2d_prof_stat.init_state == ESP_A2D_INIT_SUCCESS) {
-            uint8_t last[6];
-            if (last_peer_get(last)) {
-                ui_printf("[bt] riconnessione all'ultimo telefono tra %d ms\n", RECONNECT_DELAY_MS);
-                vTaskDelay(pdMS_TO_TICKS(RECONNECT_DELAY_MS));
-                if (!s.t.connected) {
-                    esp_a2d_sink_connect(last);
-                }
-            }
+            xTaskCreatePinnedToCore(reconnect_task, "bt_reconn", 3072, NULL, 4, NULL, 0);
         }
         break;
 
@@ -251,7 +421,7 @@ static void a2d_work(uint16_t event, void *param)
             memcpy(s.peer, p->conn_stat.remote_bda, 6);
             s.t.connected = true;
             s.t.peer_name[0] = 0;
-            last_peer_set(s.peer);
+            lru_update(s.peer, true);
             reset_track();
             apply_scan_mode();
             esp_bt_gap_read_remote_name(s.peer);
@@ -452,6 +622,21 @@ static void play_status_task(void *arg)
         if (s.t.connected && s.avrc_ct_connected) {
             esp_avrc_ct_send_get_play_status_cmd(next_tl());
         }
+        // fine della finestra di visibilità e del codice sul quadro
+        static bool was_disc;
+        bool disc = discoverable_now();
+        if (disc != was_disc) {
+            was_disc = disc;
+            apply_scan_mode();
+        }
+        if (s.pair_pin >= 0 && now_ms() > s.pair_until_ms) {
+            if (s.pair_wait) {
+                esp_bt_gap_ssp_confirm_reply(s.pair_bda, false);
+                ui_printf("[bt] accoppiamento non confermato: rifiutato\n");
+            }
+            s.pair_pin = -1;
+            s.pair_wait = false;
+        }
         UNLOCK();
     }
 }
@@ -508,7 +693,9 @@ void bt_audio_get(bt_track_t *out)
     out->avrc = s.avrc_ct_connected;
     out->volume = s.volume;
     out->vol_sync = s.vol_capable;
-    out->discoverable = !s.t.connected && s.allow_discover;
+    out->discoverable = discoverable_now();
+    out->pair_pin = s.pair_pin;
+    out->pair_wait = s.pair_wait;
     UNLOCK();
     out->bonded = esp_bt_gap_get_bond_device_num();
 }
@@ -556,12 +743,47 @@ void bt_audio_forget_all(void)
         }
         free(list);
     }
+    lru_save(NULL, 0);
+}
+
+void bt_audio_set_pair_manual(bool manual)
+{
+    s.pair_manual = manual;
     nvs_handle_t h;
     if (nvs_open("bt", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_erase_key(h, "last");
+        nvs_set_u8(h, "pairman", manual);
         nvs_commit(h);
         nvs_close(h);
     }
+}
+
+bool bt_audio_get_pair_manual(void)
+{
+    return s.pair_manual;
+}
+
+esp_err_t bt_audio_pair_reply(bool accept)
+{
+    LOCK();
+    esp_err_t err = ESP_ERR_INVALID_STATE;
+    if (s.pair_wait) {
+        err = esp_bt_gap_ssp_confirm_reply(s.pair_bda, accept);
+        s.pair_wait = false;
+        if (!accept) {
+            s.pair_pin = -1;
+        }
+    }
+    UNLOCK();
+    return err;
+}
+
+int bt_audio_phones(uint8_t out[][6], int max)
+{
+    uint8_t list[LRU_MAX][6];
+    int n = lru_load(list);
+    n = n < max ? n : max;
+    memcpy(out, list, (size_t)n * 6);
+    return n;
 }
 
 esp_err_t bt_audio_hold(bt_cmd_t cmd, bool down)
@@ -625,6 +847,9 @@ void bt_audio_set_discoverable(bool on)
 {
     LOCK();
     s.allow_discover = on;
+    if (on) {
+        s.discover_until_ms = now_ms() + BT_DISCOVER_WINDOW_S * 1000LL;
+    }
     apply_scan_mode();
     UNLOCK();
 }
@@ -641,7 +866,17 @@ esp_err_t bt_audio_init(const char *name)
     s.volume = VOLUME_DEFAULT;
     s.verbose = true;
     s.allow_discover = true;
+    s.discover_until_ms = BT_DISCOVER_WINDOW_S * 1000LL;
     s.hold_key = -1;
+    s.pair_pin = -1;
+    nvs_handle_t h;
+    if (nvs_open("bt", NVS_READONLY, &h) == ESP_OK) {
+        uint8_t v = 0;
+        if (nvs_get_u8(h, "pairman", &v) == ESP_OK) {
+            s.pair_manual = v;
+        }
+        nvs_close(h);
+    }
     reset_track();
     audio_out_set_volume(s.volume);
     audio_out_set_apply_volume(false);  // il volume lo fa la radio
@@ -662,7 +897,8 @@ esp_err_t bt_audio_init(const char *name)
     esp_bt_cod_t cod = {.minor = 0x08, .major = ESP_BT_COD_MAJOR_DEV_AV,
                         .service = ESP_BT_COD_SRVC_RENDERING | ESP_BT_COD_SRVC_AUDIO};
     esp_bt_gap_set_cod(cod, ESP_BT_SET_COD_ALL);
-    esp_bt_io_cap_t iocap = ESP_BT_IO_CAP_NONE;
+    // Display + sì/no: col telefono si fa il confronto numerico, il codice compare sul quadro
+    esp_bt_io_cap_t iocap = ESP_BT_IO_CAP_IO;
     esp_bt_gap_set_security_param(ESP_BT_SP_IOCAP_MODE, &iocap, sizeof(iocap));
 
     esp_avrc_ct_register_callback(avrc_ct_cb);

@@ -246,6 +246,8 @@ void api_send_state(void)
     put_bool("vol_sync", t.vol_sync);
     put_bool("disc", t.discoverable);
     put_int("bonded", t.bonded);
+    put_int("pin", t.pair_pin);
+    put_bool("pin_wait", t.pair_wait);
     close_obj();
 
     put(",\"au\":{");
