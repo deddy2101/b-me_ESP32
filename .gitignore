@@ -16,3 +16,6 @@ _autosave-*
 *.lck
 *.egg-info/
 .pytest_cache/
+
+# materiale di terzi scaricato (eLearn Fiat, datasheet): solo in locale
+riferimenti/

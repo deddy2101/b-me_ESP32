@@ -14,11 +14,17 @@ import json
 import os
 import re
 import subprocess
+import glob
+import shutil
 import sys
 import uuid as uuidlib
 
 G = 2.54
-STDLIB = "/usr/share/kicad/symbols"
+# Librerie e kicad-cli: installazione di sistema oppure flatpak (org.kicad.KiCad)
+STDLIB = next((d for d in ["/usr/share/kicad/symbols"] + sorted(glob.glob(os.path.expanduser(
+    "~/.local/share/flatpak/runtime/org.kicad.KiCad.Library.Symbols/*/stable/*/files/symbols")))
+    if os.path.isdir(d)), "/usr/share/kicad/symbols")
+KICAD_CLI = ["kicad-cli"] if shutil.which("kicad-cli") else ["flatpak", "run", "--command=kicad-cli", "org.kicad.KiCad"]
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bme-interface")
 NAME = "bme-interface"
 
@@ -206,6 +212,18 @@ def make_custom():
     s.pin(str(next(n)), "EN", "passive", "T", 4)
     s.pin(str(next(n)), "GND", "power_in", "B", 0)
     syms["wm"] = s
+
+    # Modulo buck LM2596 già pronto: ON/OFF è il pin 5 del chip, che sul modulo va staccato da
+    # massa (di serie è a GND = sempre acceso). IN- e OUT- sono la stessa massa.
+    s = CustomSym("LM2596_Module", "Modulo LM2596 (5 V)", "A", (-4, -3, 4, 3), "",
+                  "https://www.ti.com/lit/ds/symlink/lm2596.pdf",
+                  "Modulo buck LM2596 con ON/OFF (pin 5) portato fuori; uscita regolata a 5 V")
+    s.pin("1", "IN+", "passive", "L", 1)
+    s.pin("5", "ON/OFF", "input", "L", -2)
+    s.pin("2", "IN-", "power_in", "B", 1)
+    s.pin("4", "OUT-", "passive", "B", 3)
+    s.pin("3", "OUT+", "passive", "R", 1)
+    syms["buck"] = s
     return syms
 
 
@@ -340,7 +358,7 @@ def build():
     custom = make_custom()
     for key, s in custom.items():
         sch.add_lib("bme:" + s.name, s.sexpr(prefix="bme:"), s.pin_xy())
-    for lib, n in [("Device", "R"), ("Device", "C"), ("Device", "D_Schottky"), ("Connector_Audio", "AudioJack3"),
+    for lib, n in [("Device", "R"), ("Device", "C"), ("Device", "D_Schottky"), ("Device", "D_Zener"), ("Device", "D_TVS"), ("Device", "Q_NPN"), ("Connector_Audio", "AudioJack3"),
                    ("Connector_Generic", "Conn_01x02"), ("power", "GND"), ("power", "+5V"), ("power", "+3V3")]:
         sexpr, pins = std_symbol(lib, n)
         sch.add_lib("%s:%s" % (lib, n), sexpr, pins)
@@ -378,7 +396,6 @@ def build():
     sch.wire(U2["6"], U1["6"])    # EN   <- IO32
     sch.wire(U2["5"], U1["7"])    # STB  <- IO33
     sch.wire(U2["2"], U1["10"])   # TXD  <- IO27
-    sch.no_connect(U2["1"])       # INH
     gnd(U2["13"])
 
     # pull-up a 3V3: RXD ed ERR sono open-drain nella versione /3; TXD ha un pull-down interno
@@ -427,6 +444,36 @@ def build():
     gnd(P((27, 51)))
     for k in [2, 3, 6, 7, 8, 10, 11, 12, 13, 14, 15]:
         sch.no_connect(J1[str(k)])
+
+    # ======================= alimentazione =======================
+    # +12 V permanente (dopo D1) -> TVS -> modulo LM2596 -> +5V. Il buck è acceso solo con il bus
+    # sveglio: INH del TJA1055 (alto da sveglio, flottante in sleep) -> R7 -> Q1, che tira a massa
+    # ON/OFF (attivo basso). R9 tiene il buck spento, D2 limita ON/OFF sotto i 25 V del datasheet.
+    A1 = sch.place("bme:LM2596_Module", "A1", "Modulo LM2596 5 V", (50, 73),
+                   ref_pos=(mm(46), mm(69.3)), val_pos=(mm(48), mm(69.3)))
+    sch.wire(d1["1"], P((41, 42)), P((17, 42)), P((17, 72)), A1["1"])   # +12 V dopo D1
+    d3 = sch.place("Device:D_TVS", "D3", "SMBJ24CA", (21, 73.5), rot=270,
+                   ref_pos=(mm(21) + 1.6, mm(73)), val_pos=(mm(21) + 1.6, mm(74.2)))
+    gnd(d3["2"])
+    r9 = sch.place("Device:R", "R9", "100k", (33, 73.5), ref_pos=(mm(33) + 1.6, mm(73)), val_pos=(mm(33) + 1.6, mm(74.2)))
+    sch.wire(r9["2"], A1["5"])                                          # nodo ON/OFF
+    d2 = sch.place("Device:D_Zener", "D2", "BZX84C18", (31, 76.5), rot=270,
+                   ref_pos=(mm(31) - 1.6, mm(76)), val_pos=(mm(31) - 1.6, mm(77.2)), just="right")
+    sch.wire(d2["1"], r9["2"])
+    gnd(d2["2"])
+    q1 = sch.place("Device:Q_NPN", "Q1", "BC847", (37, 79), mirror="y",
+                   ref_pos=(mm(35) - 0.3, mm(77.5)), val_pos=(mm(35) - 0.3, mm(78.6)), just="left")  # specchiato: diventa a destra
+    sch.wire(q1["C"], P((36, 75)))
+    gnd(q1["E"])
+    r7 = sch.place("Device:R", "R7", "100k", (40.5, 79), rot=90, ref_pos=(mm(39.4), mm(77.9)),
+                   val_pos=(mm(41.7), mm(77.9)), just="left")
+    sch.wire(q1["B"], r7["1"])
+    r8 = sch.place("Device:R", "R8", "100k", (39, 80.5), ref_pos=(mm(39) + 1.6, mm(80)), val_pos=(mm(39) + 1.6, mm(81.2)))
+    gnd(r8["2"])
+    sch.wire(r7["2"], P((42, 84)), P((58, 84)), P((58, 60)), U2["1"])  # INH
+    gnd(A1["2"])
+    gnd(A1["4"])
+    power("+5V", A1["3"])
 
     # ======================= WM8960 =======================
     U3 = sch.place("bme:WM8960_Breakout", "U3", "WM8960 SparkFun", (110, 55),
@@ -494,6 +541,13 @@ def build():
         "- VCC 4,75-5,25 V. Alimentato da USB il pin VIN della DevKit e' circa 4,7 V (diodo): in auto usare 5 V da buck su VIN.",
         "- R1/R2 terminazione 500 ohm - 16 kohm (datasheet). WAKE non usato collegato a BAT come da datasheet.",
         "",
+        "Alimentazione (si accende e si spegne con il B-CAN):",
+        "- A1 modulo LM2596: staccare il pin 5 (ON/OFF) da massa sul modulo. ON/OFF basso = acceso, alto = spento, max 25 V.",
+        "- INH del TJA1055: alto da sveglio, flottante in sleep (max 0,18 mA). R7/Q1 tirano a massa ON/OFF; R8 tiene Q1 spento in sleep.",
+        "- R9 pull-up di ON/OFF a +12 V, D2 zener 18 V per i picchi. D3 TVS sul +12 V (BAT TJA1055 max 40 V, LM2596 max 45 V).",
+        "- Spegnimento: il firmware da' go-to-sleep (STB=0 EN=1 per almeno 50 us), INH si apre, il buck si spegne con l'ESP32.",
+        "- Sveglia: frame sul bus con fase dominante >= 38 us -> INH alto -> buck acceso. A riposo circa 25 uA (TJA1055) + 80 uA (LM2596).",
+        "",
         "Audio (WM8960, SparkFun BOB-21250):",
         "- ESP32 master I2S; il codec ha un oscillatore a 24 MHz e ricava i clock col PLL. ADC su DACLRC (bit ALRCGPIO).",
         "- Jumper di serie: SPKVDD=VIN, AVDD da regolatore, pull-up I2C 2k2 inseriti. I2C indirizzo 0x1A.",
@@ -535,7 +589,10 @@ EXPECTED = [
     {("U2", "8"), ("R1", "1")},                              # RTH
     {("U2", "9"), ("R2", "2")},                              # RTL
     {("J1", "16"), ("D1", "2")},                             # +12 V -> anodo
-    {("D1", "1"), ("U2", "14"), ("U2", "7"), ("C2", "1")},   # BAT, WAKE
+    {("D1", "1"), ("U2", "14"), ("U2", "7"), ("C2", "1"), ("D3", "1"), ("R9", "1"), ("A1", "1")},  # +12 V: BAT, WAKE, buck
+    {("R9", "2"), ("D2", "1"), ("Q1", "C"), ("A1", "5")},    # ON/OFF del buck
+    {("Q1", "B"), ("R7", "1"), ("R8", "1")},                 # base
+    {("U2", "1"), ("R7", "2")},                              # INH
     {("U3", "1"), ("U1", "16")},                             # DDAT - IO23
     {("U3", "2"), ("U1", "17")},                             # SCL  - IO22
     {("U3", "3"), ("U1", "20")},                             # SDA  - IO21
@@ -554,8 +611,9 @@ EXPECTED = [
 ]
 POWER = {
     "GND": {("U1", "14"), ("U1", "29"), ("U2", "13"), ("C1", "2"), ("C2", "2"), ("J1", "4"), ("J1", "5"),
-            ("U3", "27"), ("J3", "2"), ("J2", "S")},
-    "+5V": {("U1", "15"), ("U2", "10"), ("C1", "1"), ("U3", "22")},
+            ("U3", "27"), ("J3", "2"), ("J2", "S"), ("D3", "2"), ("D2", "2"), ("Q1", "E"), ("R8", "2"), ("A1", "2"),
+            ("A1", "4")},
+    "+5V": {("U1", "15"), ("U2", "10"), ("C1", "1"), ("U3", "22"), ("A1", "3")},
     "+3V3": {("U1", "30"), ("R3", "1"), ("R4", "1"), ("R5", "1"), ("U3", "23")},
 }
 
@@ -563,13 +621,16 @@ POWER = {
 def check_netlist():
     sch = os.path.join(OUT, NAME + ".kicad_sch")
     net = os.path.join(OUT, NAME + ".net")
-    subprocess.run(["kicad-cli", "sch", "export", "netlist", "--format", "kicadsexpr", "-o", net, sch], check=True,
+    subprocess.run(KICAD_CLI + ["sch", "export", "netlist", "--format", "kicadsexpr", "-o", net, sch], check=True,
                    capture_output=True)
     text = open(net).read()
     os.remove(net)
     nets = {}
-    for m in re.finditer(r'\(net \(code "?\d+"?\) \(name "([^"]*)"\)(.*?)\)\s*(?=\(net |\)\s*\)\s*$)', text, re.S):
-        nodes = set(re.findall(r'\(node \(ref "([^"]+)"\) \(pin "([^"]+)"\)', m.group(2)))
+    # formato su una riga (KiCad 9) o su più righe (KiCad 10): si spezza al prossimo "(net"
+    text = text[text.find("(nets"):]
+    for block in re.split(r'\(net\s', text)[1:]:
+        m = re.search(r'\(name\s+"([^"]*)"\)', block)
+        nodes = set(re.findall(r'\(node\s+\(ref\s+"([^"]+)"\)\s+\(pin\s+"([^"]+)"\)', block))
         nodes = {n for n in nodes if not n[0].startswith("#")}
         nets[m.group(1)] = nodes
     ok = True

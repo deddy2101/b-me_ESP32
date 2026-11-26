@@ -41,6 +41,8 @@
 - `hardware/bme-interface/` è **generato** da `hardware/scripts/gen_schematic.py`: modifiche nello
   script, poi `python3 hardware/scripts/gen_schematic.py --check`, che rigenera e confronta la
   netlist con `EXPECTED`/`POWER`. Lancia anche `kicad-cli sch erc` (deve dare 0 violazioni).
+  KiCad 10 è installato come flatpak: `flatpak run --command=kicad-cli org.kicad.KiCad ...` (lo script
+  lo trova da solo). Il flatpak non scrive in `/tmp`: esportare dentro la cartella del progetto.
 - Solo fili per i segnali (richiesta dell'utente): niente net label. Per GND/+5V/+3V3 si usano i
   simboli di alimentazione.
 - I pin in `firmware/src/pins.h` devono coincidere con lo schema.

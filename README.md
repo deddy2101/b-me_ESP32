@@ -14,7 +14,7 @@ hardware. Di default non trasmette nulla sul CAN: l'emulatore è spento e il CAN
 |---|---|
 | `firmware/` | PlatformIO + ESP-IDF 5.5 (ESP32 classico). Sniffer CAN, slcan, Bluetooth, emulatore Blue&Me. `test/`: test della codifica del testo sul PC |
 | `host/` | cruscotto di debug per il PC (PySide6) e riga di comando `bme`, con simulatore: [docs/cruscotto.md](docs/cruscotto.md) |
-| `docs/` | handoff, hardware, [protocollo](docs/protocollo.md) dell'emulatore, [cruscotto](docs/cruscotto.md) |
+| `docs/` | handoff, hardware, [protocollo](docs/protocollo.md) dell'emulatore, [cruscotto](docs/cruscotto.md), [comandi al volante](docs/comandi-volante.md) |
 | `hardware/` | schema KiCad (`bme-interface/`) e lo script che lo genera e lo verifica |
 | `tools/` | `slcan-up.sh`: l'ESP32 come interfaccia SocketCAN `can0` |
 

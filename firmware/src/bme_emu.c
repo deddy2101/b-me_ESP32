@@ -34,8 +34,14 @@ static bme_emu_stats_t s_st;
 static int64_t s_proxi_pending_until;  // 0 = nessuna richiesta in attesa
 
 // Testo
-static char s_text_key[2 * BT_META_MAX + 2];
+static char s_text_key[3 * BT_META_MAX + 3];
 static int64_t s_text_last_ms;
+// Testo impostato dalla console ("emu title", "emu folder"): protetto da s_text_mux
+static portMUX_TYPE s_text_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool s_ovr;  // true = artista/titolo dalla console al posto di quelli del Bluetooth
+static char s_ovr_artist[BT_META_MAX + 1], s_ovr_title[BT_META_MAX + 1];
+static char s_folder[BT_META_MAX + 1];  // "" = nessuna cartella
+static volatile int s_ch_ovr = -1;     // canale audio forzato dalla console ("emu ch"), -1 = automatico
 
 // Tasti
 static uint16_t s_buttons_prev;
@@ -319,7 +325,7 @@ static uint8_t dec2(uint32_t v)  // 0..99 scritto in decimale nel byte (34 -> 0x
     return (uint8_t)((v / 10) << 4 | (v % 10));
 }
 
-static void schedule_text(const bt_track_t *t, int64_t at)
+static void schedule_text(const bt_track_t *t, const char *folder, int64_t at)
 {
     bool have_track = t->connected && (t->title[0] || t->artist[0]);
     if (!have_track) {
@@ -330,7 +336,7 @@ static void schedule_text(const bt_track_t *t, int64_t at)
         return;
     }
     char key[sizeof(s_text_key)];
-    snprintf(key, sizeof(key), "%s\x1f%s", t->artist, t->title);
+    snprintf(key, sizeof(key), "%s\x1f%s\x1f%s", folder, t->artist, t->title);
     int64_t now = now_ms();
     if (!strcmp(key, s_text_key) && now - s_text_last_ms < BME_TEXT_REPEAT_MS) {
         return;
@@ -339,12 +345,13 @@ static void schedule_text(const bt_track_t *t, int64_t at)
     strlcpy(s_text_key, key, sizeof(s_text_key));
     s_text_last_ms = now;
     bme_frame8_t f[BME_TEXT_MAX_FRAMES];
-    size_t n = bme_text_music(NULL, t->artist, t->title, f, BME_TEXT_MAX_FRAMES);
+    size_t n = bme_text_music(folder, t->artist, t->title, f, BME_TEXT_MAX_FRAMES);
     if (changed) {
-        char a[16], ti[20];
+        char fo[16], a[16], ti[20];
+        bme_text_normalize(folder, 14, fo, sizeof(fo));
         bme_text_normalize(t->artist, 14, a, sizeof(a));
         bme_text_normalize(t->title, 18, ti, sizeof(ti));
-        ui_printf("[emu] testo: %s / %s (%u frame)\n", a, ti, (unsigned)n);
+        ui_printf("[emu] testo: %s%s%s / %s (%u frame)\n", fo, fo[0] ? " | " : "", a, ti, (unsigned)n);
     }
     for (size_t i = 0; i < n; i++) {
         twai_message_t m = frame(BME_ID_TEXT, f[i].data, 8);
@@ -360,14 +367,45 @@ static void periodic(int64_t now)
     }
     static bt_track_t t;
     bt_audio_get(&t);
+    static char folder[BT_META_MAX + 1];
+    taskENTER_CRITICAL(&s_text_mux);
+    bool ovr = s_ovr;
+    if (ovr) {
+        t.pos_ms = BT_POS_UNKNOWN;  // la posizione del telefono non vale per il brano fisso
+        t.connected = true;  // con un testo fisso la sorgente resta "media" anche senza telefono
+        memcpy(t.artist, s_ovr_artist, sizeof(t.artist));
+        memcpy(t.title, s_ovr_title, sizeof(t.title));
+    }
+    memcpy(folder, s_folder, sizeof(folder));
+    taskEXIT_CRITICAL(&s_text_mux);
+    // "album" = l'album del brano dal telefono; "blank" = campo vuoto senza il codice di fine
+    // (con la cartella vuota il quadro scrive "FOLDER")
+    if (!strcmp(folder, "album")) {
+        strlcpy(folder, t.album, sizeof(folder));
+    } else if (!strcmp(folder, "blank")) {
+        strlcpy(folder, " ", sizeof(folder));
+    }
 
     // Stessa sequenza del Blue&Me del Doblò: canale audio, tempo, watchdog, poi il testo
     uint8_t ch[8] = {0};
-    ch[7] = t.connected ? BME_AUDIO_MEDIA : BME_AUDIO_MUTED;
+    int ch_ovr = s_ch_ovr;
+    ch[7] = ch_ovr >= 0 ? (uint8_t)ch_ovr : t.connected ? BME_AUDIO_MEDIA : BME_AUDIO_MUTED;
     twai_message_t m = frame(BME_ID_AUDIO_CH, ch, 8);
     schedule(&m, now);
 
-    uint32_t pos_s = t.connected && t.pos_ms != BT_POS_UNKNOWN ? t.pos_ms / 1000 : 0;
+    // Senza la posizione dal telefono (l'iPhone non la manda) il tempo lo contiamo noi, da quando
+    // cambia il brano: un tempo fermo a 00:00 potrebbe far mostrare "pausa" alla radio.
+    static uint32_t fake_s;
+    static char fake_key[sizeof(t.artist) + sizeof(t.title)];
+    char key[sizeof(fake_key)];
+    snprintf(key, sizeof(key), "%s\x1f%s", t.artist, t.title);
+    if (strcmp(key, fake_key)) {
+        strlcpy(fake_key, key, sizeof(fake_key));
+        fake_s = 0;
+    } else {
+        fake_s++;
+    }
+    uint32_t pos_s = !t.connected ? 0 : t.pos_ms != BT_POS_UNKNOWN ? t.pos_ms / 1000 : fake_s % 6000;
     static const uint8_t tail[6] = BME_TIME_TAIL;
     uint8_t tm[8] = {dec2(pos_s / 60), dec2(pos_s % 60)};
     memcpy(&tm[2], tail, 6);
@@ -380,7 +418,7 @@ static void periodic(int64_t now)
     m = frame(BME_ID_WATCHDOG, wd2, 8);
     schedule(&m, now + 250 + BME_WATCHDOG_GAP_MS);
 
-    schedule_text(&t, now + 400);
+    schedule_text(&t, folder, now + 400);
 }
 
 // ---------------------------------------------------------------- task
@@ -460,6 +498,27 @@ void bme_emu_panel_text(const char *text, bool menu)
         twai_message_t m = frame(BME_ID_TEXT, f[i].data, 8);
         tx_now(&m);
     }
+}
+
+void bme_emu_set_title(const char *artist, const char *title)
+{
+    taskENTER_CRITICAL(&s_text_mux);
+    s_ovr = artist || title;
+    strlcpy(s_ovr_artist, artist ? artist : "", sizeof(s_ovr_artist));
+    strlcpy(s_ovr_title, title ? title : "", sizeof(s_ovr_title));
+    taskEXIT_CRITICAL(&s_text_mux);
+}
+
+void bme_emu_set_channel(int ch)
+{
+    s_ch_ovr = ch;
+}
+
+void bme_emu_set_folder(const char *folder)
+{
+    taskENTER_CRITICAL(&s_text_mux);
+    strlcpy(s_folder, folder ? folder : "", sizeof(s_folder));
+    taskEXIT_CRITICAL(&s_text_mux);
 }
 
 void bme_emu_panel_clear(void)

@@ -128,6 +128,8 @@ static void cmd_help(void)
         "#  emu off|dry|on         spento / prova (stampa i frame, non trasmette) / trasmette (serve 'normal')\n"
         "#  emu log on|off         stampa i frame trasmessi\n"
         "#  emu text <testo>       testo sul quadro (max 16), 'emu menu <testo>' con le frecce, 'emu clear'\n"
+        "#  emu title [art|]tit|off brano fisso al posto del Bluetooth; emu folder <testo>|album|blank|off\n"
+        "#  emu ch <hex>|auto       canale audio forzato (81 telefono, 84 media)\n"
         "#  autostart on|off       avvia il CAN all'accensione\n"
         "#  reboot\n");
 }
@@ -582,11 +584,42 @@ static void cmd_emu(int argc, char **argv)
         }
         bme_emu_panel_text(text, a[0] == 'm');
         return;
+    } else if (!strcmp(a, "ch") && argc == 3) {
+        uint32_t v;
+        if (!strcmp(argv[2], "auto")) {
+            bme_emu_set_channel(-1);
+            ui_printf("# canale audio: automatico\n");
+        } else if (parse_hex_u32(argv[2], &v) && v <= 0xFF) {
+            bme_emu_set_channel((int)v);
+            ui_printf("# canale audio forzato: %02X (80 muto, 81 telefono, 82 voce, 83 navigatore, 84 media)\n", (unsigned)v);
+        } else {
+            ui_printf("# emu ch <hex>|auto\n");
+        }
+        return;
+    } else if ((!strcmp(a, "title") || !strcmp(a, "folder")) && argc >= 3) {
+        char text[96] = "";
+        for (int i = 2; i < argc; i++) {
+            if (i > 2) strlcat(text, " ", sizeof(text));
+            strlcat(text, argv[i], sizeof(text));
+        }
+        if (a[0] == 'f') {
+            bme_emu_set_folder(strcmp(text, "off") ? text : "");
+            ui_printf("# cartella: %s\n", strcmp(text, "off") ? text : "(nessuna)");
+        } else if (!strcmp(text, "off")) {
+            bme_emu_set_title(NULL, NULL);
+            ui_printf("# brano: dal Bluetooth\n");
+        } else {
+            char *sep = strchr(text, '|');  // "artista|titolo", altrimenti solo il titolo
+            if (sep) *sep = 0;
+            bme_emu_set_title(sep ? text : "", sep ? sep + 1 : text);
+            ui_printf("# brano fisso: %s / %s\n", sep ? text : "", sep ? sep + 1 : text);
+        }
+        return;
     } else if (!strcmp(a, "clear")) {
         bme_emu_panel_clear();
         return;
     } else {
-        ui_printf("# emu | emu off|dry|on | emu log on|off | emu text|menu <testo> | emu clear\n");
+        ui_printf("# emu | emu off|dry|on | emu log on|off | emu text|menu <testo> | emu title [art|]tit|off | emu folder <testo>|off | emu clear\n");
         return;
     }
     emu_status();

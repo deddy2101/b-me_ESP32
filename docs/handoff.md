@@ -89,7 +89,9 @@ Il Blue&Me non ha un connettore separato: manda l'audio su linee analogiche dedi
 
 ## Comandi al volante
 
-Il pinout del cablaggio comandi al volante → devioluci non è stato trovato online; non è stato dato a memoria per non rischiare collegamenti sbagliati.
+Ricerca completa, esempio di cablaggio Fiat e attivazione con MultiECUScan in
+[`comandi-volante.md`](comandi-volante.md). Il pinout del cablaggio devioluci → body computer della
+Panda 319 non è stato trovato online; non è stato dato a memoria per non rischiare collegamenti sbagliati.
 
 - **Situazione:** devioluci con predisposizione per i comandi al volante, auto senza comandi di serie. Il cablaggio pronto si trova a circa 80 €, sono 4 fili.
 - **Ricambio di riferimento:** comandi al volante Panda originali, codice 735540436 (visti in vendita a circa 60 €).

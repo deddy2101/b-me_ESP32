@@ -20,6 +20,13 @@ void bme_emu_set_log(bool on);
 void bme_emu_panel_text(const char *text, bool menu);
 void bme_emu_panel_clear(void);
 
+// Testo del brano fisso al posto di quello del Bluetooth (NULL, NULL = torna al Bluetooth) e
+// cartella mostrata davanti al brano ("" = nessuna). Non salvati: al riavvio si riparte dal Bluetooth.
+void bme_emu_set_title(const char *artist, const char *title);
+void bme_emu_set_folder(const char *folder);
+// Canale audio richiesto alla radio forzato (es. BME_AUDIO_PHONE), -1 = automatico. Non salvato.
+void bme_emu_set_channel(int ch);
+
 typedef struct {
     emu_mode_t mode;
     bool transmitting;     // EMU_ON e CAN in modo normale
