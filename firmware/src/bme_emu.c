@@ -12,6 +12,7 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "hfp.h"
 #include "ui.h"
 
 #define SCHED_LEN   24
@@ -252,7 +253,21 @@ static void on_buttons(const twai_message_t *m)
         // I tasti comandano il telefono solo se la radio è sulla sorgente Blue&Me (o se non lo sappiamo)
         bool ours = t.connected && s_st.radio_bm != 0;
         const char *action = NULL;
-        if (t.pair_wait && (bit == BME_BTN_SOURCE || bit == BME_BTN_MUTE)) {
+        hfp_state_t h;
+        hfp_get(&h);
+        // Telefono: valgono con qualunque sorgente della radio (la chiamata la interrompe)
+        if (h.call == HFP_CALL_INCOMING && (bit == BME_BTN_SOURCE || bit == BME_BTN_WINDOWS)) {
+            hfp_answer();
+            action = "risposta";
+        } else if (h.call != HFP_CALL_IDLE && bit == BME_BTN_MUTE) {
+            hfp_hangup();
+            action = h.call == HFP_CALL_INCOMING ? "chiamata rifiutata" : "chiamata chiusa";
+        } else if (h.connected && h.call == HFP_CALL_IDLE && bit == BME_BTN_WINDOWS) {
+            hfp_voice(!h.vr);
+            action = h.vr ? "assistente vocale chiuso" : "assistente vocale";
+        } else if (h.call != HFP_CALL_IDLE) {
+            // in chiamata gli altri tasti non comandano la musica
+        } else if (t.pair_wait && (bit == BME_BTN_SOURCE || bit == BME_BTN_MUTE)) {
             // accoppiamento in modo manuale: SOURCE/OK conferma, MUTE/ESC rifiuta
             bool ok = bit == BME_BTN_SOURCE;
             bt_audio_pair_reply(ok);
@@ -391,6 +406,27 @@ static void periodic(int64_t now)
         strlcpy(t.artist, t.pair_wait ? "PREMI OK" : "CONFERMA TEL", sizeof(t.artist));
         snprintf(t.title, sizeof(t.title), "PIN %06ld", (long)t.pair_pin);
     }
+    // Chiamata o assistente vocale: stato e numero al posto del brano, durata nel tempo del brano
+    hfp_state_t h;
+    hfp_get(&h);
+    static int64_t call_start_ms;
+    bool call = h.call != HFP_CALL_IDLE;
+    bool voice = !call && h.vr && h.sco != HFP_SCO_OFF;
+    if (h.call == HFP_CALL_ACTIVE) {
+        if (!call_start_ms) {
+            call_start_ms = now;
+        }
+    } else {
+        call_start_ms = 0;
+    }
+    if (call || voice) {
+        static const char *const what[] = {"", "IN ARRIVO", "CHIAMO", "CHIAMO", "IN CORSO"};
+        t.connected = true;
+        strlcpy(folder, "TELEFONO", sizeof(folder));
+        strlcpy(t.artist, voice ? "SIRI" : what[h.call < 5 ? h.call : 0], sizeof(t.artist));
+        strlcpy(t.title, voice ? "" : h.number[0] ? h.number : "NUMERO PRIVATO", sizeof(t.title));
+        t.pos_ms = call_start_ms ? (uint32_t)(now - call_start_ms) : 0;
+    }
     // "album" = l'album del brano dal telefono; "blank" = campo vuoto senza il codice di fine
     // (con la cartella vuota il quadro scrive "FOLDER")
     if (!strcmp(folder, "album")) {
@@ -402,7 +438,15 @@ static void periodic(int64_t now)
     // Stessa sequenza del Blue&Me del Doblò: canale audio, tempo, watchdog, poi il testo
     uint8_t ch[8] = {0};
     int ch_ovr = s_ch_ovr;
-    ch[7] = ch_ovr >= 0 ? (uint8_t)ch_ovr : t.connected ? BME_AUDIO_MEDIA : BME_AUDIO_MUTED;
+    if (ch_ovr >= 0) {
+        ch[7] = (uint8_t)ch_ovr;
+    } else if (call || voice) {
+        // Canale telefono (o voce) bloccato: la radio lascia la sua sorgente e passa il nostro audio
+        ch[7] = call ? BME_AUDIO_PHONE : BME_AUDIO_VOICE;
+        ch[6] = BME_AUDIO_LOCKED;
+    } else {
+        ch[7] = t.connected ? BME_AUDIO_MEDIA : BME_AUDIO_MUTED;
+    }
     twai_message_t m = frame(BME_ID_AUDIO_CH, ch, 8);
     schedule(&m, now);
 
