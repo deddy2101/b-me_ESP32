@@ -22,8 +22,23 @@ TRAFFIC = [
     (0x06354000, 0.1, lambda t, n: bytes([0x80 if int(t) % 7 == 0 else 0, 0])),
     (0x06314005, 0.5, lambda t, n: bytes([0x10 if int(t / 10) % 2 else 0, 0, 0, 0, 0, 0, 0, 0])),
     (0x0A194000, 0.2, lambda t, n: bytes([n & 0xFF, (n >> 8) & 0xFF, 0x12, 0x34])),
-    (0x2214000, 0.05, lambda t, n: bytes([int(128 + 100 * math.sin(t)) & 0xFF, 0x55, 0, 0, 0, 0])),
+    (0x02214000, 0.1, lambda t, n: _body(t)),
+    (0x063D4000, 0.5, lambda t, n: bytes([0x5D, 0x58 + int(t * 3) % 2, 0x00, 0x50])),
+    (0x06214000, 1.0, lambda t, n: bytes([0x08, 0, 0x40, 0, 0, 0x4C, 0x0B, 0])),
 ]
+
+
+def _body(t: float) -> bytes:
+    """Frame del body come sulla Panda (02214000): ogni 30 s freccia, lampo e tergi."""
+    c = t % 30
+    b1, b2 = 0x28, 0x18
+    if 5 <= c < 12 and int(t / 0.34) % 2:
+        b2 |= 0x20                      # freccia
+    if 15 <= c < 15.5:
+        b1 |= 0x10                      # lampo
+    if 20 <= c < 20.4:
+        b1 |= 0x02                      # leva destra
+    return bytes([0, b1, b2, 0, 0, 0])
 
 
 class SimDevice:

@@ -96,3 +96,27 @@ ids json | api on [ms] | api off | api hello | api state
 Le impostazioni del codec (volume linea, cassa accesa e volume, guadagni, volume del DAC) si salvano
 in NVS e vengono riapplicate all'avvio. Per questo le impostazioni salvate sono passate alla
 versione 3, e alla prima accensione col firmware nuovo tornano ai valori di default, CAN compreso.
+
+## Pagina Auto
+
+Spie dell'auto decodificate dai frame del B-CAN: frecce, luci, tergi, porte, finestrini, altro e
+misure. Servono il B-CAN a 50 kbit/s e il log dei frame acceso (`log changes` basta: le frecce
+cambiano a ogni lampeggio). La tabella dei segnali (ID, byte, bit, scala) è in `host/bme/car.py`
+(`SIGNALS`), senza Qt; le righe senza ID sono «da mappare».
+
+Ipotesi dalla prima cattura del 2026-11-26, senza mark delle azioni (byte contati da 0):
+
+| frame | byte, bit | ipotesi |
+|---|---|---|
+| `02214000` | 2, 0x20 e 0x40 | frecce (lampeggiano ogni 0,34 s); non si sa quale sia la sinistra |
+| `02214000` | 1, 0x20 e 0x08 | luci (posizione / anabbaglianti), base 0x28 a luci accese |
+| `06214000` | 0, 0x08 | si spegne insieme alle luci |
+| `02214000` | 1, 0x10 | abbaglianti / lampo |
+| `02214000` | 1, 0x02 e 0x04 | leva destra: tergi o lavavetro |
+| `02214000` | 3, 0x10 | da capire (luce interna? porta?) |
+| `063D4000` | 1 | batteria, 0,16 V per unità (0x59 = 14,2 V a motore acceso) |
+| `06214000` | 5 | lento: temperatura o carburante |
+| `04294001` | 3 | impulsi 1/2: freno o frizione? |
+
+Per confermarle: sniff guidato, un'azione alla volta (5 s attiva, 5 s ferma) con un `mark` prima di
+ognuna; poi in `SIGNALS` si corregge la riga e si mette `confirmed=True`.

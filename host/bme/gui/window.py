@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFile
                                QToolButton, QVBoxLayout, QWidget)
 
 from .. import transport as tr
+from ..car import GROUPS
 from ..client import LinkEvent, Sent, SendError
 from ..proto import Frame, Json, Text
 from ..state import BOOST_GAINS, MIC_BOOSTS, PLAY_NAMES, DeviceState, fmt_bitrate, fmt_time, fmt_uptime
@@ -1234,6 +1235,61 @@ class EmuPage(QWidget):
             b.setEnabled(mode != "off")
 
 
+# ---------------------------------------------------------------- Auto (frecce, luci, tergi...)
+
+
+class CarPage(QWidget):
+    """Spie dell'auto decodificate dai frame del B-CAN (tabella in bme/car.py)."""
+
+    def __init__(self, win: "MainWindow") -> None:
+        super().__init__()
+        self.win = win
+        lay = page_layout(self)
+        self.hint = label("", "warn", wrap=True)
+        lay.addWidget(self.hint)
+        lay.addWidget(label("Ipotesi dalla prima cattura: le righe con «?» vanno confermate con lo sniff guidato "
+                            "(un'azione alla volta, con un mark). ID, byte e bit stanno in host/bme/car.py.",
+                            "hint", wrap=True))
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        self.leds: dict[str, tuple[Led, QLabel]] = {}
+        sigs = self.win.state.car.signals
+        for gi, g in enumerate(GROUPS):
+            c, cl = card(g)
+            for s in (s for s in sigs if s.group == g):
+                led = Led(s.label)
+                val = label("", "muted")
+                txt = "" if s.can_id is None else s.note if s.confirmed else f"? {s.note}" if s.note else "da confermare"
+                note = label(txt, "hint")
+                cl.addLayout(row(led, None, val, 10, note))
+                self.leds[s.key] = (led, val)
+            cl.addStretch(1)
+            grid.addWidget(c, gi // 2, gi % 2)
+        lay.addLayout(grid)
+        lay.addStretch(1)
+
+    def refresh(self) -> None:
+        s = self.win.state
+        log = s.can.get("log") if s.can else None
+        if log == "off":
+            self.hint.setText("Il log dei frame è spento: per vedere i segnali serve «log changes» (pagina CAN).")
+        elif not s.car.data:
+            self.hint.setText("Nessun frame del body ancora: B-CAN a 50 kbit/s e log dei frame acceso.")
+        else:
+            self.hint.setText("")
+        self.hint.setVisible(bool(self.hint.text()))
+        for v in s.car.values():
+            led, val = self.leds[v.signal.key]
+            sig = v.signal
+            if sig.can_id is None or not v.seen:
+                led.set("faint")
+            elif sig.kind in ("bit", "blink"):
+                led.set(("green" if sig.kind == "blink" else "amber") if v.on else "faint")
+            else:
+                led.set("green")
+            val.setText(v.text)
+
+
 # ---------------------------------------------------------------- Console
 
 
@@ -1408,6 +1464,7 @@ class MainWindow(QMainWindow):
         self.can_page = CanPage(self)
         self.traffic = TrafficPage(self)
         self.emu_page = EmuPage(self)
+        self.car_page = CarPage(self)
         self.console = ConsolePage(self)
         self.tabs.add(self.overview, "Panoramica", "dashboard")
         self.tabs.add(self.player, "Bluetooth", "bluetooth")
@@ -1416,9 +1473,10 @@ class MainWindow(QMainWindow):
         self.tabs.add(self.can_page, "CAN", "can")
         self.tabs.add(self.traffic, "Traffico CAN", "table", scroll=False)
         self.tabs.add(self.emu_page, "Emulatore Blue&Me", "car")
+        self.tabs.add(self.car_page, "Auto", "dashboard")
         self.tabs.add(self.console, "Console", "console", scroll=False)
         self.tabs.setCurrentIndex(0)
-        self.refreshers = [self.overview, self.player, self.audio, self.regs_page, self.can_page, self.emu_page]
+        self.refreshers = [self.overview, self.player, self.audio, self.regs_page, self.can_page, self.emu_page, self.car_page]
 
         self.backend.event.connect(self.on_event)
         self._last_cmd_ts = 0.0
@@ -1524,6 +1582,8 @@ class MainWindow(QMainWindow):
     def tick(self) -> None:
         self.player.tick()
         self.traffic.refresh()
+        if self.car_page.isVisible():
+            self.car_page.refresh()
         if self.traffic.isVisible() and self.traffic.source._value == "fw":
             self._fw_poll = getattr(self, "_fw_poll", 0) + 1
             if self._fw_poll % 8 == 0:  # ogni 2 s

@@ -49,3 +49,20 @@ def test_formats():
     assert dbfs(32767) == 0
     assert fmt_time(61000) == "1:01" and fmt_time(-1) == "--:--"
     assert fmt_bitrate(50000) == "50k" and fmt_bitrate(83333) == "83.3k" and fmt_bitrate(1000000) == "1M"
+
+
+def test_car_decoder_blink_bit_scale():
+    from bme.car import CarDecoder
+    from bme.proto import Frame
+    d = CarDecoder()
+    val = lambda k: d.value(next(s for s in d.signals if s.key == k))  # noqa: E731
+    assert val("turn_left").text == "nessun dato"   # ID noto ma frame non ancora arrivato
+    assert val("brake").text == "da mappare"         # ID non assegnato
+    body = 0x02214000
+    d.apply(Frame(1.0, body, True, False, bytes([0, 0x28, 0x00, 0, 0, 0])))   # anab, freccia off
+    d.apply(Frame(1.34, body, True, False, bytes([0, 0x38, 0x40, 0, 0, 0])))  # abbaglianti + freccia sx
+    assert val("turn_left").on and val("high_beam").on and val("low_beam").on
+    d.apply(Frame(3.0, body, True, False, bytes([0, 0x28, 0x40, 0, 0, 0])))   # >1 s senza lampeggio
+    assert not val("turn_left").on and not val("high_beam").on
+    d.apply(Frame(3.1, 0x063D4000, True, False, bytes([0x5D, 0x59, 0, 0x50])))
+    assert val("battery").text == "14.2 V"

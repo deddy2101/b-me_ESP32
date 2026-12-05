@@ -9,6 +9,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 
+from .car import CarDecoder
 from .proto import Frame, Json, Text
 
 PLAY_NAMES = {0: "fermo", 1: "in riproduzione", 2: "in pausa", 3: "avanti veloce", 4: "indietro veloce", 255: "errore"}
@@ -91,6 +92,7 @@ class DeviceState:
         self._st_host = 0.0                 # time.monotonic() dell'ultimo stato
         self._prev: dict | None = None      # stato precedente, per le velocità
         self.rates = {"can_fps": 0.0, "audio_kbs": 0.0}
+        self.car = CarDecoder()
 
     # ------------------------------------------------------------ ingresso
 
@@ -113,6 +115,7 @@ class DeviceState:
             if e is None:
                 e = self.ids[key] = IdStats(item.id, item.ext)
             e.update(item)
+            self.car.apply(item)
         elif isinstance(item, Text):
             self.text.append(item.text)
             if item.is_boot:
@@ -146,6 +149,7 @@ class DeviceState:
 
     def clear_can(self) -> None:
         self.ids.clear()
+        self.car.reset()
         self.frames.clear()
         self.frames_total = 0
 
