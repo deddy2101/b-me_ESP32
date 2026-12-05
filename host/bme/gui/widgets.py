@@ -144,6 +144,19 @@ def _draw_icon(p: QPainter, kind: str, c: QColor) -> None:
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(c)
         p.drawRoundedRect(QRectF(6, 6, 12, 12), 2, 2)
+    elif kind == "phone":
+        # cornetta
+        path = QPainterPath()
+        path.moveTo(5, 4)
+        path.lineTo(9, 3.5)
+        path.lineTo(10.5, 8.5)
+        path.lineTo(8, 10)
+        path.cubicTo(9.2, 12.8, 11.2, 14.8, 14, 16)
+        path.lineTo(15.5, 13.5)
+        path.lineTo(20.5, 15)
+        path.lineTo(20, 19)
+        path.cubicTo(11, 19.5, 4.5, 13, 5, 4)
+        p.drawPath(path)
     elif kind in ("vol_low", "vol_high"):
         p.setBrush(c)
         p.setPen(Qt.PenStyle.NoPen)

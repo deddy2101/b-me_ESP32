@@ -470,6 +470,155 @@ class PlayerPage(QWidget):
             self.progress.setValue(0)
 
 
+# ---------------------------------------------------------------- Telefono (vivavoce)
+
+CALL_NAMES = {0: "Nessuna chiamata", 1: "Chiamata in arrivo", 2: "Sto chiamando…", 3: "Squilla…", 4: "In chiamata"}
+SCO_NAMES = {0: "audio sul telefono", 1: "audio sull'auto · CVSD 8 kHz", 2: "audio sull'auto · mSBC 16 kHz (banda larga)"}
+
+
+def level5(v) -> str:
+    return "—" if v is None or v < 0 else "●" * v + "○" * (5 - v)
+
+
+class PhonePage(QWidget):
+    """Vivavoce HFP: chiamata in corso, risposta/chiusura, composizione, Siri, microfono in chiamata.
+    Nessuno di questi comandi trasmette sul CAN: vanno al telefono via Bluetooth."""
+
+    def __init__(self, win: "MainWindow") -> None:
+        super().__init__()
+        self.win = win
+        self._active_since: float | None = None
+        lay = page_layout(self)
+        top = QHBoxLayout()
+        top.setSpacing(14)
+
+        # chiamata
+        c, cl = card()
+        self.call_state = label("—", "trackTitle", wrap=True)
+        self.number = label("", "trackArtist")
+        self.number.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.duration = label("", "time")
+        self.audio_info = label("", "muted")
+        cl.addWidget(self.call_state)
+        cl.addWidget(self.number)
+        cl.addWidget(self.duration)
+        cl.addWidget(self.audio_info)
+        cl.addSpacing(6)
+        self.b_answer = QPushButton("Rispondi")
+        self.b_answer.setObjectName("primary")
+        self.b_hangup = QPushButton("Chiudi")
+        self.b_hangup.setObjectName("danger")
+        cl.addLayout(row(self.b_answer, self.b_hangup, stretch_last=True))
+        self.audio_where = Segmented([("car", "Audio sull'auto"), ("phone", "Audio sul telefono")])
+        cl.addLayout(form_row("Dove", self.audio_where,
+                              hint="Durante la chiamata: sull'auto passa da casse e microfono del WM8960."))
+        cl.addSpacing(10)
+        self.dial = QLineEdit()
+        self.dial.setPlaceholderText("Numero da chiamare")
+        self.b_dial = QPushButton("Chiama")
+        self.b_redial = QPushButton("Richiama l'ultimo")
+        cl.addLayout(row(self.dial, self.b_dial, self.b_redial))
+        self.siri = Switch("Assistente vocale (Siri)")
+        cl.addWidget(self.siri)
+        cl.addStretch(1)
+        top.addWidget(c, 3)
+
+        # vivavoce e microfono
+        right = QVBoxLayout()
+        right.setSpacing(14)
+        k, kl = card("Vivavoce (HFP)")
+        self.link = label("—", "bigValue")
+        self.link_info = label("", "hint", wrap=True)
+        kl.addWidget(self.link)
+        kl.addWidget(self.link_info)
+        self.vol = ValueSlider(0, 15, lambda v: f"{v}/15")
+        kl.addLayout(form_row("Volume", self.vol, hint="Volume della chiamata comunicato al telefono (+VGS)."))
+        right.addWidget(k)
+
+        m, ml = card("Microfono in chiamata")
+        self.boost = QComboBox()
+        for b in MIC_BOOSTS:
+            self.boost.addItem(f"+{b} dB", b)
+        self.pga = ValueSlider(-17, 30, db)
+        ml.addLayout(form_row("Boost", self.boost))
+        ml.addLayout(form_row("PGA", self.pga, hint="Si applica all'inizio di ogni chiamata (e subito, se ce n'è una)."))
+        self.stats = label("", "hint", wrap=True)
+        ml.addWidget(self.stats)
+        right.addWidget(m)
+        right.addStretch(1)
+        top.addLayout(right, 2)
+        lay.addLayout(top)
+        lay.addStretch(1)
+
+        self.b_answer.clicked.connect(lambda: win.send("call answer"))
+        self.b_hangup.clicked.connect(lambda: win.send("call hangup"))
+        self.audio_where.chosen.connect(lambda v: win.send(f"call audio {v}"))
+        self.b_dial.clicked.connect(self._dial)
+        self.dial.returnPressed.connect(self._dial)
+        self.b_redial.clicked.connect(lambda: win.send("call redial"))
+        self.siri.toggled.connect(lambda on: win.send(f"call siri {'on' if on else 'off'}"))
+        self.vol.committed.connect(lambda v: win.send(f"call vol {v}"))
+        self.boost.currentIndexChanged.connect(lambda _: self._mic())
+        self.pga.committed.connect(lambda _: self._mic())
+
+    def _dial(self) -> None:
+        number = "".join(ch for ch in self.dial.text() if ch.isdigit() or ch in "+*#")
+        if number:
+            self.win.send(f"call dial {number}")
+
+    def _mic(self) -> None:
+        self.win.send(f"call mic {self.boost.currentData()} {self.pga.value()}")
+
+    def refresh(self) -> None:
+        hf = self.win.state.hf
+        conn = bool(hf.get("conn"))
+        call = int(hf.get("call", 0) or 0)
+        sco = int(hf.get("sco", 0) or 0)
+        if call == 4 and self._active_since is None:
+            self._active_since = time.monotonic()
+        elif call != 4:
+            self._active_since = None
+        self.call_state.setText(CALL_NAMES.get(call, "?") if conn else "Vivavoce non collegato")
+        num = hf.get("num") or ("numero privato" if call else "")
+        extra = []
+        if hf.get("held"):
+            extra.append("una in attesa")
+        if hf.get("wait"):
+            extra.append("seconda chiamata in arrivo")
+        self.number.setText(num + (f" · {', '.join(extra)}" if extra else ""))
+        self.audio_info.setText(SCO_NAMES.get(sco, "") if call or hf.get("vr") else "")
+        self.b_answer.setEnabled(conn and call == 1)
+        self.b_hangup.setEnabled(conn and call != 0)
+        self.b_hangup.setText("Rifiuta" if call == 1 else "Chiudi")
+        self.audio_where.set_value(("car" if sco else "phone") if call or hf.get("vr") else None)
+        self.audio_where.setEnabled(conn and (call != 0 or bool(hf.get("vr"))))
+        for w in (self.dial, self.b_dial, self.b_redial):
+            w.setEnabled(conn and call == 0)
+        self.siri.setEnabled(conn and call == 0)
+        self.siri.set_state(bool(hf.get("vr")))
+
+        self.link.setText("collegato" if conn else "—")
+        self.link_info.setText(f"segnale {level5(hf.get('sig'))} · batteria {level5(hf.get('batt'))}\n"
+                               f"suoneria {'dal telefono (in-band)' if hf.get('inband') else 'non mandata dal telefono'}"
+                               if conn else "Il telefono deve accettare anche le chiamate (profilo vivavoce).")
+        vol = hf.get("vol", -1)
+        self.vol.setEnabled(conn)
+        if vol is not None and vol >= 0:
+            self.vol.set_confirmed(int(vol))
+        set_combo(self.boost, hf.get("boost", 20))
+        self.pga.set_confirmed(int(hf.get("pga", 0)))
+        self.stats.setText(f"ricevuti {hf.get('rx', 0) / 1024:.0f} kB · mandati {hf.get('tx', 0) / 1024:.0f} kB · "
+                           f"microfono vuoto {hf.get('mic_short', 0)} · scartati {hf.get('mic_drop', 0)}")
+        self.tick()
+
+    def tick(self) -> None:
+        if self._active_since is None:
+            self.duration.setText("")
+            return
+        s = int(time.monotonic() - self._active_since)
+        self.duration.setText(f"{s // 60}:{s % 60:02d}")
+
+
 # ---------------------------------------------------------------- Audio e codec
 
 
@@ -1459,6 +1608,7 @@ class MainWindow(QMainWindow):
         self.tabs = Pages(self.nav, self.stack, self.page_title)
         self.overview = OverviewPage(self)
         self.player = PlayerPage(self)
+        self.phone = PhonePage(self)
         self.audio = AudioPage(self)
         self.regs_page = RegistersPage(self)
         self.can_page = CanPage(self)
@@ -1468,6 +1618,7 @@ class MainWindow(QMainWindow):
         self.console = ConsolePage(self)
         self.tabs.add(self.overview, "Panoramica", "dashboard")
         self.tabs.add(self.player, "Bluetooth", "bluetooth")
+        self.tabs.add(self.phone, "Telefono", "phone")
         self.tabs.add(self.audio, "Audio e codec", "speaker")
         self.tabs.add(self.regs_page, "Registri WM8960", "chip")
         self.tabs.add(self.can_page, "CAN", "can")
@@ -1476,7 +1627,7 @@ class MainWindow(QMainWindow):
         self.tabs.add(self.car_page, "Auto", "dashboard")
         self.tabs.add(self.console, "Console", "console", scroll=False)
         self.tabs.setCurrentIndex(0)
-        self.refreshers = [self.overview, self.player, self.audio, self.regs_page, self.can_page, self.emu_page, self.car_page]
+        self.refreshers = [self.overview, self.player, self.phone, self.audio, self.regs_page, self.can_page, self.emu_page, self.car_page]
 
         self.backend.event.connect(self.on_event)
         self._last_cmd_ts = 0.0
@@ -1581,6 +1732,7 @@ class MainWindow(QMainWindow):
 
     def tick(self) -> None:
         self.player.tick()
+        self.phone.tick()
         self.traffic.refresh()
         if self.car_page.isVisible():
             self.car_page.refresh()

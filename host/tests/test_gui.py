@@ -55,3 +55,31 @@ def test_window_follows_state(app, tmp_path):
         assert " can0 " in first and "#" in first
     finally:
         win.close()
+
+
+def test_phone_page_call(app):
+    backend = Backend(Client(SimTransport(), period_ms=100), "simulatore")
+    win = MainWindow(backend)
+    backend.client.start()
+    win.show()
+    try:
+        assert pump(app, win, lambda: win.state.has_state)
+        page = win.phone
+        assert not page.b_answer.isEnabled()
+        # chiamata in arrivo (comando solo del simulatore): si risponde dal pulsante
+        win.send("call ring +391234")
+        assert pump(app, win, lambda: win.state.hf.get("call") == 1)
+        assert page.b_answer.isEnabled() and page.b_hangup.text() == "Rifiuta"
+        assert "+391234" in page.number.text()
+        page.b_answer.click()
+        assert pump(app, win, lambda: win.state.hf.get("call") == 4)
+        assert page.b_hangup.text() == "Chiudi" and page.duration.text()
+        page.b_hangup.click()
+        assert pump(app, win, lambda: win.state.hf.get("call") == 0)
+        # composizione: composto -> squilla -> in corso
+        page.dial.setText("+39 333 000")
+        page.b_dial.click()
+        assert pump(app, win, lambda: win.state.hf.get("num") == "+39333000")
+        assert pump(app, win, lambda: win.state.hf.get("call") == 4, timeout=8)
+    finally:
+        win.close()

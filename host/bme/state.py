@@ -171,6 +171,10 @@ class DeviceState:
         return self.section("cd")
 
     @property
+    def hf(self) -> dict:
+        return self.section("hf")
+
+    @property
     def can(self) -> dict:
         return self.section("can")
 

@@ -72,6 +72,10 @@ class SimDevice:
                     "filter": None, "autostart": True, "slcan_tx": False}
         self.emu = {"mode": "off", "tx": False, "awake": True, "tx_ok": 0, "tx_fail": 0, "st_req": 0, "st_rep": 0,
                     "px_req": 0, "px_rep": 0, "proxi": None, "radio": 0, "buttons": 0, "log": False}
+        self.hf = {"conn": True, "call": 0, "sco": 0, "num": "", "held": False, "wait": False, "sig": 4, "batt": 3,
+                   "vol": 10, "inband": True, "vr": False, "rx": 0, "tx": 0, "mic_short": 0, "mic_drop": 0,
+                   "boost": 20, "pga": 0}
+        self.call_next: tuple[float, int] | None = None  # (quando, stato): composto -> squilla -> in corso
         self.pushed = 0
         self.under = 0
         self.ids: dict[int, tuple[bytes, int]] = {}
@@ -133,9 +137,7 @@ class SimDevice:
                    "pos": int(self.pos) if self.connected else -1, "rate": 44100 if self.connected else 0,
                    "vol": self.bt_vol, "vol_sync": self.connected, "disc": self.discoverable and not self.connected,
                    "bonded": 1, "pin": -1, "pin_wait": False},
-            "hf": {"conn": True, "call": 0, "sco": 0, "num": "", "held": False, "wait": False, "sig": 4,
-                   "batt": 3, "vol": 10, "inband": True, "vr": False, "rx": 0, "tx": 0, "mic_short": 0,
-                   "mic_drop": 0, "boost": 20, "pga": 0},
+            "hf": self._hf_state(),
             "au": {"rate": 44100, "pushed": self.pushed, "over": 0, "under": self.under,
                    "buf": random.randint(7000, 16000) if playing else 0, "buf_size": 24576, "playing": playing,
                    "peak_l": pl, "peak_r": pr, "tone": hz, "tone_db": tdb, "tone_ch": tch, "mute": self.mute,
@@ -240,6 +242,59 @@ class SimDevice:
             self.swvol = args[1] == "on"
         elif a == "forget":
             self.line("[bt] accoppiamenti cancellati")
+
+    # ------------------------------------------------------------ vivavoce
+
+    def _hf_state(self) -> dict:
+        h = self.hf
+        if self.call_next and self.now() >= self.call_next[0]:
+            state = self.call_next[1]
+            h["call"] = state
+            self.call_next = (self.now() + 3, 4) if state == 3 else None
+            self.line(f"[hfp] chiamata: {['nessuna', 'in arrivo', 'composto', 'squilla', 'in corso'][state]}")
+        if h["sco"]:
+            n = int(self.period * (32000 if h["sco"] == 2 else 16000))
+            h["rx"] += n
+            h["tx"] += n
+        h["conn"] = self.connected
+        return dict(h)
+
+    def _call_end(self) -> None:
+        self.hf.update(call=0, sco=0, num="", vr=False)
+        self.call_next = None
+        self.line("[hfp] chiamata: nessuna")
+
+    def cmd_call(self, args):
+        h = self.hf
+        if not args:
+            self.line(f"[call] chiamata {h['call']}, numero {h['num'] or '-'}")
+            return
+        a = args[0]
+        if not self.connected:
+            self.line("[call] comando non inviato: vivavoce non collegato")
+            return
+        if a == "ring":  # solo simulatore: chiamata in arrivo
+            self.hf.update(call=1, sco=2, num=args[1] if len(args) > 1 else "+390000000000", rx=0, tx=0)
+            self.line(f"[hfp] chiamata: in arrivo {self.hf['num']}")
+        elif a == "answer" and h["call"] == 1:
+            h["call"] = 4
+            self.line("[hfp] chiamata: in corso")
+        elif a == "hangup" and h["call"]:
+            self._call_end()
+        elif a in ("dial", "redial") and not h["call"]:
+            self.hf.update(call=2, sco=2, num=args[1] if a == "dial" else "+390000000001", rx=0, tx=0)
+            self.call_next = (self.now() + 1.5, 3)
+            self.line("[hfp] chiamata: composto")
+        elif a == "siri":
+            h["vr"] = args[1] == "on"
+            h["sco"] = 2 if h["vr"] else (h["sco"] if h["call"] else 0)
+        elif a == "audio":
+            if h["call"] or h["vr"]:
+                h["sco"] = 2 if args[1] in ("car", "on") else 0
+        elif a == "mic":
+            h["boost"], h["pga"] = int(args[1]), int(args[2])
+        elif a == "vol":
+            h["vol"] = max(0, min(15, int(args[1])))
 
     def cmd_audio(self, args):
         if args and args[0] == "tone":
