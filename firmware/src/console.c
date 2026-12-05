@@ -1,6 +1,7 @@
 #include "console.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -122,6 +123,8 @@ static void cmd_help(void)
         "#  codec boost <dc> <ac>  guadagno classe D, codici 0..5 (1,00..1,80x)\n"
         "#  codec dac <dB> | codec dacmute on|off   volume digitale del DAC (-127..0)\n"
         "#  codec mic on|off [boost] [pga]  microfono (boost 0/13/20/29, pga -17..30 dB)\n"
+        "#  mic                    livello del microfono (ADCDAT) e registrazione\n"
+        "#  mic rec [s] | mic play | mic stop   registra in RAM (~2,5 s a 8,8 kHz, oltre a 4,4 kHz) e riascolta (accende 'codec mic')\n"
         "#  codec reg <r> [val]    legge/scrive un registro (hex) | codec regs | codec reset\n"
         "#  api on [ms] | api off  righe @{json} per il cruscotto (host/) | api hello | api state\n"
         "#  slcan                  passa al protocollo slcan (per slcand); '!' + Invio per tornare\n"
@@ -429,6 +432,45 @@ static void cmd_audio(int argc, char **argv)
     if (hz) {
         ui_printf("# tono %lu Hz %d dBFS su %s\n", (unsigned long)hz, db, ch == 1 ? "sinistro" : ch == 2 ? "destro" : "entrambi");
     }
+}
+
+static void cmd_mic(int argc, char **argv)
+{
+    esp_err_t err = ESP_OK;
+    if (argc >= 2 && !strcmp(argv[1], "rec")) {
+        wm8960_state_t cd;
+        wm8960_get_state(&cd);
+        if (cd.present && !cd.mic) {
+            wm8960_set_mic(true, 20, 0);
+            ui_printf("# microfono acceso (boost 20, pga 0 dB)\n");
+        }
+        float s = argc >= 3 ? strtof(argv[2], NULL) : 3.0f;
+        err = audio_in_record((uint32_t)(s * 1000));
+        if (err == ESP_OK) {
+            audio_in_state_t st;
+            audio_in_get(&st);
+            ui_printf("# registro %.1f s a %lu Hz: parla adesso\n", (double)st.cap / st.rate, (unsigned long)st.rate);
+            return;
+        }
+    } else if (argc >= 2 && !strcmp(argv[1], "play")) {
+        err = audio_in_play();
+    } else if (argc >= 2 && !strcmp(argv[1], "stop")) {
+        audio_in_stop();
+    } else if (argc > 1) {
+        ui_printf("# mic | mic rec [s] | mic play | mic stop\n");
+        return;
+    }
+    if (err != ESP_OK) {
+        ui_printf("# mic: %s\n", err == ESP_ERR_NO_MEM ? "RAM insufficiente" : "niente di registrato");
+        return;
+    }
+    audio_in_state_t st;
+    audio_in_get(&st);
+    uint16_t pk = audio_in_take_peak();
+    ui_printf("# mic: picco %u (%.1f dBFS)%s%s, registrati %.2f/%.2f s, picco registrazione %u, guadagno x%.2f\n", pk,
+              pk ? 20.0 * log10(pk / 32767.0) : -99.0, st.recording ? ", REGISTRA" : "",
+              st.playing ? ", RIPRODUCE" : "", st.rate ? (double)st.len / st.rate : 0.0,
+              st.rate ? (double)st.cap / st.rate : 0.0, st.rec_peak, st.gain_x100 / 100.0);
 }
 
 void codec_apply_settings(void)
@@ -758,6 +800,8 @@ static void exec_monitor(char *line)
         cmd_bt(argc, argv);
     } else if (!strcmp(cmd, "audio")) {
         cmd_audio(argc, argv);
+    } else if (!strcmp(argv[0], "mic")) {
+        cmd_mic(argc, argv);
     } else if (!strcmp(cmd, "codec")) {
         cmd_codec(argc, argv);
     } else if (!strcmp(cmd, "api")) {

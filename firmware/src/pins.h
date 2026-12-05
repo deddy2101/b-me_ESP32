@@ -41,7 +41,7 @@
 #define PIN_I2S_DOUT  23   // -> DACDAT
 #endif
 #ifndef PIN_I2S_DIN
-#define PIN_I2S_DIN   4    // <- ADCDAT (microfono, per il vivavoce: non ancora usato)
+#define PIN_I2S_DIN   4    // <- ADCDAT (microfono: comando 'mic', vivavoce futuro)
 #endif
 
 // ---- I2C di controllo del WM8960 (indirizzo 0x1A; la breakout ha già i pull-up da 2k2)

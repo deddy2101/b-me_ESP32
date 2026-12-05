@@ -48,3 +48,25 @@ uint8_t audio_out_get_volume(void);
 
 // Picco dei campioni mandati al DAC (0..32767) da quando è stato letto l'ultima volta
 void audio_out_take_peaks(uint16_t *left, uint16_t *right);
+
+// Ingresso dal codec (ADCDAT, microfono). Picco del canale sinistro (0..32767) dall'ultima lettura.
+uint16_t audio_in_take_peak(void);
+
+// Registrazione di prova in RAM (mu-law, frequenza di uscita / 5, o / 10 se la RAM non basta) e riproduzione al posto della musica.
+// La riproduzione porta il picco registrato a -3 dBFS (guadagno massimo 30 dB).
+esp_err_t audio_in_record(uint32_t ms);  // ESP_ERR_NO_MEM se non c'è RAM
+esp_err_t audio_in_play(void);           // ESP_ERR_INVALID_STATE se non c'è niente di registrato
+void audio_in_stop(void);
+
+typedef struct {
+    bool recording;
+    bool playing;
+    uint32_t rate;      // Hz della registrazione
+    uint32_t len;       // campioni registrati
+    uint32_t cap;       // campioni massimi
+    uint32_t pos;       // posizione della riproduzione
+    uint16_t rec_peak;  // picco della registrazione
+    int gain_x100;      // guadagno in riproduzione x100
+} audio_in_state_t;
+
+void audio_in_get(audio_in_state_t *st);

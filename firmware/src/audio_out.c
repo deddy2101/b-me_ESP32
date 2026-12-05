@@ -2,10 +2,12 @@
 #include "audio_out.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "driver/i2s_std.h"
 #include "esp_check.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/ringbuf.h"
@@ -21,6 +23,7 @@ static const char *TAG = "audio";
 #define FRAME_BYTES    4
 
 static i2s_chan_handle_t s_tx;
+static i2s_chan_handle_t s_rx;  // ADCDAT del codec (microfono), stessa porta in full duplex
 static RingbufHandle_t s_ring;
 static volatile uint32_t s_rate = DEFAULT_RATE;
 static volatile bool s_reconfig;
@@ -34,6 +37,123 @@ static volatile uint32_t s_tone_hz;
 static volatile int s_tone_db = -12;
 static volatile uint8_t s_tone_ch = 3;
 static volatile uint16_t s_peak_l, s_peak_r;
+
+// Registrazione di prova del microfono: canale sinistro, decimato di s_decim, in mu-law (G.711)
+#define MIC_DECIM_MIN 5
+#define MIC_DECIM_MAX 10
+static volatile int s_decim = MIC_DECIM_MIN;  // 5 = 8,8 kHz; 10 = 4,4 kHz se la RAM non basta
+static volatile uint16_t s_mic_peak;
+static uint8_t *s_rec_buf;
+static size_t s_rec_cap;               // byte allocati
+static volatile size_t s_rec_len;      // campioni registrati
+static volatile bool s_recording;
+static volatile size_t s_play_pos;     // in campioni registrati
+static volatile bool s_rec_playing;
+static volatile uint16_t s_rec_peak;   // picco della registrazione (per il guadagno in riproduzione)
+static volatile int32_t s_play_gain;   // Q8
+static int phase;                      // 0..s_decim-1 dentro il campione in riproduzione
+
+static uint8_t ulaw_enc(int s)
+{
+    const int bias = 0x84, clip = 32635;
+    int sign = 0;
+    if (s < 0) {
+        sign = 0x80;
+        s = -s;
+    }
+    if (s > clip) s = clip;
+    s += bias;
+    int exp = 7;
+    for (int m = 0x4000; (s & m) == 0 && exp > 0; m >>= 1) {
+        exp--;
+    }
+    int mant = (s >> (exp + 3)) & 0x0F;
+    return (uint8_t)~(sign | (exp << 4) | mant);
+}
+
+static int ulaw_dec(uint8_t u)
+{
+    u = ~u;
+    int exp = (u >> 4) & 7, mant = u & 0x0F;
+    int x = (((mant << 3) + 0x84) << exp) - 0x84;
+    return (u & 0x80) ? -x : x;
+}
+
+// Riempie un blocco con la registrazione (interpolazione lineare, mono su entrambi i canali)
+static void fill_playback(int16_t *out, size_t frames)
+{
+    size_t len = s_rec_len;
+    size_t pos = s_play_pos;
+    int32_t gain = s_play_gain;
+    int decim = s_decim;
+    for (size_t i = 0; i < frames; i++) {
+        int32_t v = 0;
+        if (pos < len) {
+            int a = ulaw_dec(s_rec_buf[pos]);
+            int b = pos + 1 < len ? ulaw_dec(s_rec_buf[pos + 1]) : a;
+            v = a + (b - a) * phase / decim;
+            v = (v * gain) >> 8;
+            if (v > 32767) v = 32767;
+            if (v < -32768) v = -32768;
+            if (++phase == decim) {
+                phase = 0;
+                pos++;
+            }
+        }
+        out[2 * i] = out[2 * i + 1] = (int16_t)v;
+    }
+    s_play_pos = pos;
+    if (pos >= len) {
+        phase = 0;
+        s_rec_playing = false;
+    }
+}
+
+static void reader_task(void *arg)
+{
+    static int16_t in[CHUNK_BYTES / 2];
+    int32_t acc = 0;
+    int nacc = 0;
+    for (;;) {
+        size_t got = 0;
+        if (i2s_channel_read(s_rx, in, sizeof(in), &got, pdMS_TO_TICKS(100)) != ESP_OK || got == 0) {
+            vTaskDelay(pdMS_TO_TICKS(10));  // canale fermo (cambio di frequenza)
+            continue;
+        }
+        size_t n = got / 2;
+        uint16_t pk = s_mic_peak;
+        bool rec = s_recording;
+        int decim = s_decim;
+        if (!rec) {
+            nacc = 0;
+            acc = 0;
+        }
+        for (size_t i = 0; i + 1 < n; i += 2) {
+            int v = in[i];  // sinistro (DATSEL=01 lo mette su entrambi gli slot)
+            int a = v < 0 ? -v : v;
+            if (a > pk) pk = a > 32767 ? 32767 : a;
+            if (!rec) {
+                continue;
+            }
+            acc += v;
+            if (++nacc == decim) {
+                int s = acc / decim;
+                acc = 0;
+                nacc = 0;
+                int as = s < 0 ? -s : s;
+                if (as > s_rec_peak) s_rec_peak = as;
+                size_t len = s_rec_len;
+                if (len < s_rec_cap) {
+                    s_rec_buf[len] = ulaw_enc(s);
+                    s_rec_len = len + 1;
+                } else {
+                    s_recording = rec = false;
+                }
+            }
+        }
+        s_mic_peak = pk;
+    }
+}
 
 static void measure(const int16_t *samples, size_t n)
 {
@@ -80,8 +200,11 @@ static void reconfigure_clock(void)
 {
     uint32_t rate = s_rate;
     ESP_ERROR_CHECK(i2s_channel_disable(s_tx));
+    ESP_ERROR_CHECK(i2s_channel_disable(s_rx));
     i2s_std_clk_config_t clk = I2S_STD_CLK_DEFAULT_CONFIG(rate);
     ESP_ERROR_CHECK(i2s_channel_reconfig_std_clock(s_tx, &clk));
+    ESP_ERROR_CHECK(i2s_channel_reconfig_std_clock(s_rx, &clk));
+    ESP_ERROR_CHECK(i2s_channel_enable(s_rx));
     ESP_ERROR_CHECK(i2s_channel_enable(s_tx));
     ESP_LOGI(TAG, "I2S a %lu Hz", (unsigned long)rate);
 }
@@ -107,6 +230,18 @@ static void writer_task(void *arg)
 
     for (;;) {
         s_playing = playing;
+        if (s_rec_playing) {
+            // Registrazione del microfono: come il tono, ha la precedenza sulla musica
+            drain_ring();
+            playing = false;
+            fill_playback(tone, CHUNK_BYTES / FRAME_BYTES);
+            if (s_mute) {
+                memset(tone, 0, sizeof(tone));
+            }
+            measure(tone, CHUNK_BYTES / 2);
+            i2s_channel_write(s_tx, tone, CHUNK_BYTES, &written, portMAX_DELAY);
+            continue;
+        }
         if (s_tone_hz) {
             // Tono: la musica in arrivo si scarta, il DMA scandisce il tempo
             drain_ring();
@@ -175,7 +310,7 @@ esp_err_t audio_out_init(void)
     chan_cfg.dma_desc_num = 8;
     chan_cfg.dma_frame_num = 240;
     chan_cfg.auto_clear = true;  // se il task ritarda, il DMA manda zeri invece di ripetere dati
-    ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &s_tx, NULL), TAG, "new_channel");
+    ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &s_tx, &s_rx), TAG, "new_channel");
 
     i2s_std_config_t std_cfg = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(DEFAULT_RATE),
@@ -185,15 +320,19 @@ esp_err_t audio_out_init(void)
             .bclk = PIN_I2S_BCK,
             .ws = PIN_I2S_WS,
             .dout = PIN_I2S_DOUT,
-            .din = I2S_GPIO_UNUSED,
+            .din = PIN_I2S_DIN,
         },
     };
     ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_tx, &std_cfg), TAG, "init_std");
+    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_rx, &std_cfg), TAG, "init_std rx");
+    ESP_RETURN_ON_ERROR(i2s_channel_enable(s_rx), TAG, "enable rx");
     ESP_RETURN_ON_ERROR(i2s_channel_enable(s_tx), TAG, "enable");
 
     // Core 1: lo stack BT sta sul core 0
     xTaskCreatePinnedToCore(writer_task, "audio_out", 4096, NULL, configMAX_PRIORITIES - 3, NULL, 1);
-    ESP_LOGI(TAG, "I2S master BCK=%d WS=%d DOUT=%d, %d Hz", PIN_I2S_BCK, PIN_I2S_WS, PIN_I2S_DOUT, DEFAULT_RATE);
+    xTaskCreatePinnedToCore(reader_task, "audio_in", 3072, NULL, configMAX_PRIORITIES - 4, NULL, 1);
+    ESP_LOGI(TAG, "I2S master BCK=%d WS=%d DOUT=%d DIN=%d, %d Hz", PIN_I2S_BCK, PIN_I2S_WS, PIN_I2S_DOUT, PIN_I2S_DIN,
+             DEFAULT_RATE);
     return ESP_OK;
 }
 
@@ -288,4 +427,80 @@ void audio_out_take_peaks(uint16_t *left, uint16_t *right)
     *left = s_peak_l;
     *right = s_peak_r;
     s_peak_l = s_peak_r = 0;
+}
+
+uint16_t audio_in_take_peak(void)
+{
+    uint16_t p = s_mic_peak;
+    s_mic_peak = 0;
+    return p;
+}
+
+esp_err_t audio_in_record(uint32_t ms)
+{
+    s_recording = false;
+    s_rec_playing = false;
+    vTaskDelay(pdMS_TO_TICKS(30));  // il task di lettura finisce il blocco in corso
+    free(s_rec_buf);
+    s_rec_buf = NULL;
+    s_rec_cap = 0;
+    s_rec_len = 0;
+    // Lascia almeno 16 KB liberi al Bluetooth; se non basta si dimezza la frequenza
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    size_t max = largest > 16 * 1024 ? largest - 16 * 1024 : 0;
+    int decim = MIC_DECIM_MIN;
+    size_t want = (size_t)((uint64_t)ms * (s_rate / decim) / 1000);
+    if (want > max) {
+        decim = MIC_DECIM_MAX;
+        want = (size_t)((uint64_t)ms * (s_rate / decim) / 1000);
+    }
+    if (want > max) want = max;
+    s_decim = decim;
+    if (want < 1000) {
+        return ESP_ERR_NO_MEM;
+    }
+    s_rec_buf = malloc(want);
+    if (!s_rec_buf) {
+        return ESP_ERR_NO_MEM;
+    }
+    s_rec_cap = want;
+    s_rec_peak = 0;
+    s_recording = true;
+    return ESP_OK;
+}
+
+esp_err_t audio_in_play(void)
+{
+    s_recording = false;
+    if (!s_rec_buf || s_rec_len == 0) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    // Guadagno per portare il picco a -3 dBFS, al massimo 30 dB (x31,6)
+    int32_t peak = s_rec_peak ? s_rec_peak : 1;
+    int32_t gain = (int32_t)(23197LL * 256 / peak);
+    if (gain > 31 * 256) gain = 31 * 256;
+    if (gain < 256) gain = 256;
+    s_play_gain = gain;
+    s_play_pos = 0;
+    phase = 0;
+    s_rec_playing = true;
+    return ESP_OK;
+}
+
+void audio_in_stop(void)
+{
+    s_recording = false;
+    s_rec_playing = false;
+}
+
+void audio_in_get(audio_in_state_t *st)
+{
+    st->recording = s_recording;
+    st->playing = s_rec_playing;
+    st->rate = s_rate / s_decim;
+    st->len = s_rec_len;
+    st->cap = s_rec_cap;
+    st->pos = s_play_pos;
+    st->rec_peak = s_rec_peak;
+    st->gain_x100 = (int)(s_play_gain * 100 / 256);
 }

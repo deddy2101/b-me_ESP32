@@ -68,7 +68,8 @@ Campi di `st`:
   `pin` (codice dell'accoppiamento in corso, -1 se nessuno), `pin_wait` (codice in attesa di conferma).
 - `au`: `rate`, `pushed`/`over`/`under` (byte ricevuti, scarti per buffer pieno, svuotamenti),
   `buf`/`buf_size`, `playing`, `peak_l`/`peak_r` (picco 0..32767 da una riga all'altra), `tone`
-  (Hz, 0 = spento), `tone_db`, `tone_ch` (1 L, 2 R, 3 entrambi), `mute`, `swvol`.
+  (Hz, 0 = spento), `tone_db`, `tone_ch` (1 L, 2 R, 3 entrambi), `mute`, `swvol`, `mic_peak` (picco dell'ingresso ADCDAT, canale sinistro), `rec`, `rec_play`,
+  `rec_len`, `rec_cap` (campioni della registrazione di prova), `rec_rate` (Hz).
 - `cd`: `ok`, `rate`, `line`/`line_on`, `spk`/`spk_db`, `dc`/`ac` (codici del guadagno 0..5),
   `dac`/`dac_mute`, `mic`/`boost`/`pga`, `i2c_err`.
 - `can`: `run`, `bus` (`b`/`c`), `br`, `lo` (listen-only), `rx`, `miss`, `ovr`, `berr`, `txf`,
@@ -90,6 +91,7 @@ bt disconnect | connect | discover on|off | swvol on|off
 audio | audio tone <Hz> [dBFS] [l|r|lr] | audio tone off | audio mute on|off
 codec line on|off | codec boost <dc> <ac> | codec dac <dB> | codec dacmute on|off
 codec reg <r> [val] | codec regs | codec reset
+mic | mic rec [s] | mic play | mic stop   livello del microfono, registrazione di prova in RAM e riascolto
 ids json | api on [ms] | api off | api hello | api state
 ```
 

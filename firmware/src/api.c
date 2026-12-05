@@ -209,6 +209,9 @@ void api_send_state(void)
     audio_out_get_stats(&au);
     uint16_t pl, pr;
     audio_out_take_peaks(&pl, &pr);
+    uint16_t mic_pk = audio_in_take_peak();
+    audio_in_state_t ai;
+    audio_in_get(&ai);
     uint32_t tone_hz;
     int tone_db;
     uint8_t tone_ch;
@@ -265,6 +268,12 @@ void api_send_state(void)
     put_int("tone_ch", tone_ch);
     put_bool("mute", audio_out_get_mute());
     put_bool("swvol", audio_out_get_apply_volume());
+    put_int("mic_peak", mic_pk);
+    put_bool("rec", ai.recording);
+    put_bool("rec_play", ai.playing);
+    put_uint("rec_len", ai.len);
+    put_uint("rec_cap", ai.cap);
+    put_uint("rec_rate", ai.rate);
     close_obj();
 
     put(",\"cd\":{");

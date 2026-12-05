@@ -70,6 +70,13 @@ static esp_err_t reg_write(uint8_t reg, uint16_t val)
     // 7 bit di indirizzo + 9 bit di dato
     uint8_t buf[2] = {(uint8_t)((reg << 1) | ((val >> 8) & 1)), (uint8_t)(val & 0xFF)};
     esp_err_t err = i2c_master_transmit(s_dev, buf, sizeof(buf), 50);
+    // Bus disturbato (fili lunghi al banco): reset del bus (9 clock su SCL) e altri due tentativi
+    for (int i = 0; i < 2 && err != ESP_OK; i++) {
+        s_st.i2c_errors++;
+        i2c_master_bus_reset(s_bus);
+        vTaskDelay(pdMS_TO_TICKS(2));
+        err = i2c_master_transmit(s_dev, buf, sizeof(buf), 50);
+    }
     if (err == ESP_OK && reg < NREGS) {
         s_reg[reg] = val & 0x1FF;
     } else if (err != ESP_OK) {
