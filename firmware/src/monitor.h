@@ -26,8 +26,9 @@ typedef struct {
 
 void monitor_init(void);
 
-// Copia della tabella degli ID (non ordinata). Ritorna quante voci; *full = frame di ID nuovi persi.
-size_t monitor_copy_ids(monitor_id_t *out, size_t max, uint32_t *full);
+// Copia di un pezzo della tabella degli ID (non ordinata) da start, al massimo max voci. Ritorna quante;
+// *total = voci in tabella, *full = frame di ID nuovi persi.
+size_t monitor_copy_ids(monitor_id_t *out, size_t start, size_t max, size_t *total, uint32_t *full);
 void monitor_on_frame(const twai_message_t *m, int64_t ts_us);
 
 // Filtro software sul log: si stampano solo i frame con (id & mask) == (filter & mask)

@@ -66,6 +66,10 @@ Campi di `st`:
   veloce), `title`, `artist`, `album`, `dur`/`pos` in ms (-1 se non noti), `rate`, `vol` (0..127),
   `vol_sync` (il telefono usa il volume assoluto), `disc` (visibile), `bonded`,
   `pin` (codice dell'accoppiamento in corso, -1 se nessuno), `pin_wait` (codice in attesa di conferma).
+- `hf` (vivavoce, HFP): `conn`, `call` (0 nessuna, 1 in arrivo, 2 composta, 3 squilla dall'altra
+  parte, 4 in corso), `sco` (0 audio sul telefono, 1 CVSD 8 kHz, 2 mSBC 16 kHz), `num`, `held`, `wait`,
+  `sig`/`batt` (0..5, -1 non noto), `vol` (0..15), `inband`, `vr`, `rx`/`tx` (byte PCM ricevuti e
+  mandati), `mic_short`/`mic_drop` (microfono senza dati / campioni scartati), `boost`/`pga`.
 - `au`: `rate`, `pushed`/`over`/`under` (byte ricevuti, scarti per buffer pieno, svuotamenti),
   `buf`/`buf_size`, `playing`, `peak_l`/`peak_r` (picco 0..32767 da una riga all'altra), `tone`
   (Hz, 0 = spento), `tone_db`, `tone_ch` (1 L, 2 R, 3 entrambi), `mute`, `swvol`, `mic_peak` (picco dell'ingresso ADCDAT, canale sinistro), `rec`, `rec_play`,
@@ -92,6 +96,8 @@ audio | audio tone <Hz> [dBFS] [l|r|lr] | audio tone off | audio mute on|off
 codec line on|off | codec boost <dc> <ac> | codec dac <dB> | codec dacmute on|off
 codec reg <r> [val] | codec regs | codec reset
 mic | mic rec [s] | mic play | mic stop   livello del microfono, registrazione di prova in RAM e riascolto
+call | call answer|hangup|redial | call dial <n> | call siri on|off | call audio car|phone
+call mic <boost> <pga> | call vol <0-15>     vivavoce (HFP)
 ids json | api on [ms] | api off | api hello | api state
 ```
 

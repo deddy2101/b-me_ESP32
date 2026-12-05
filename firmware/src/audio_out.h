@@ -4,6 +4,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -53,8 +54,9 @@ void audio_out_take_peaks(uint16_t *left, uint16_t *right);
 uint16_t audio_in_take_peak(void);
 
 // Registrazione di prova in RAM (mu-law, frequenza di uscita / 5, o / 10 se la RAM non basta) e riproduzione al posto della musica.
-// La riproduzione porta il picco registrato a -3 dBFS (guadagno massimo 30 dB).
-esp_err_t audio_in_record(uint32_t ms);  // ESP_ERR_NO_MEM se non c'è RAM
+// La riproduzione porta il picco registrato a -3 dBFS (guadagno massimo 30 dB). A fine riascolto il
+// buffer si libera (la RAM serve al Bluetooth): per risentire si registra di nuovo.
+esp_err_t audio_in_record(uint32_t ms);  // ESP_ERR_NO_MEM se non c'è RAM, INVALID_STATE in chiamata
 esp_err_t audio_in_play(void);           // ESP_ERR_INVALID_STATE se non c'è niente di registrato
 void audio_in_stop(void);
 
@@ -70,3 +72,10 @@ typedef struct {
 } audio_in_state_t;
 
 void audio_in_get(audio_in_state_t *st);
+
+// Chiamata (hfp.c): buffer corto in uscita e microfono (canale sinistro) in una FIFO mono.
+// La frequenza dell'I2S la cambia chi chiama (audio_out_set_rate), il microfono lo accende wm8960_set_mic.
+void audio_call_mode(bool on);
+// Campioni del microfono per lo stack Bluetooth; se non bastano il resto è silenzio. Ritorna quelli veri.
+size_t audio_call_mic_read(int16_t *dst, size_t samples);
+void audio_call_stats(uint32_t *dropped, uint32_t *short_reads);

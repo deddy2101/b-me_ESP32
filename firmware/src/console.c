@@ -18,6 +18,7 @@
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "hfp.h"
 #include "monitor.h"
 #include "pins.h"
 #include "settings.h"
@@ -113,6 +114,11 @@ static void cmd_help(void)
         "#  bt phones              telefoni salvati (max 5, al sesto si toglie il meno recente)\n"
         "#  bt swvol on|off        applica il volume ai campioni (di solito lo fa la radio)\n"
         "#  bt forget|quiet|verbose\n"
+        "#  call                   vivavoce: stato della chiamata (HFP)\n"
+        "#  call answer|hangup     risponde / rifiuta o chiude\n"
+        "#  call dial <numero> | call redial | call siri on|off\n"
+        "#  call audio car|phone   audio della chiamata sull'auto o sul telefono\n"
+        "#  call mic <boost> <pga> | call vol <0-15>   microfono in chiamata / volume verso il telefono\n"
         "#  audio                  buffer, picchi, tono\n"
         "#  audio tone <Hz> [dBFS] [l|r|lr] | audio tone off   tono di prova al posto della musica\n"
         "#  audio mute on|off      silenzio verso il DAC\n"
@@ -434,6 +440,55 @@ static void cmd_audio(int argc, char **argv)
     }
 }
 
+static void call_status(void)
+{
+    static const char *const calls[] = {"nessuna", "in arrivo", "composta", "squilla dall'altra parte", "in corso"};
+    static const char *const scos[] = {"sul telefono", "sull'auto (CVSD 8 kHz)", "sull'auto (mSBC 16 kHz)"};
+    hfp_state_t h;
+    hfp_get(&h);
+    if (!h.connected) {
+        ui_printf("[call] vivavoce non collegato (il telefono deve accettare anche le chiamate)\n");
+        return;
+    }
+    ui_printf("[call] chiamata %s%s%s%s%s, audio %s\n", calls[h.call < 5 ? h.call : 0], h.number[0] ? " " : "", h.number,
+              h.held ? ", una in attesa" : "", h.waiting ? ", seconda in arrivo" : "", scos[h.sco < 3 ? h.sco : 0]);
+    ui_printf("[call] segnale %d/5, batteria %d/5, volume %d/15, suoneria %s, assistente %s\n", h.signal, h.battery,
+              h.spk_vol, h.inband ? "dal telefono" : "nostra", h.vr ? "attivo" : "spento");
+    ui_printf("[call] microfono boost %d pga %d dB; ricevuti %lu byte, mandati %lu, mic vuoto %lu, scartati %lu\n",
+              h.mic_boost, h.mic_pga, (unsigned long)h.rx_bytes, (unsigned long)h.tx_bytes, (unsigned long)h.mic_short,
+              (unsigned long)h.mic_drop);
+}
+
+static void cmd_call(int argc, char **argv)
+{
+    const char *a = argc > 1 ? argv[1] : "";
+    esp_err_t err = ESP_OK;
+    if (!a[0]) {
+        call_status();
+        return;
+    }
+    if (!strcmp(a, "answer")) err = hfp_answer();
+    else if (!strcmp(a, "hangup")) err = hfp_hangup();
+    else if (!strcmp(a, "dial") && argc >= 3) err = hfp_dial(argv[2]);
+    else if (!strcmp(a, "redial")) err = hfp_dial(NULL);
+    else if (!strcmp(a, "siri") && argc >= 3) err = hfp_voice(on_arg(argv[2]));
+    else if (!strcmp(a, "audio") && argc >= 3) err = hfp_audio(!strcmp(argv[2], "car") || on_arg(argv[2]));
+    else if (!strcmp(a, "mic") && argc >= 4) hfp_set_mic_gain(atoi(argv[2]), atoi(argv[3]));
+    else if (!strcmp(a, "vol") && argc >= 3) err = hfp_set_volume(atoi(argv[2]));
+    else {
+        ui_printf("# call | call answer|hangup|redial | call dial <n> | call siri on|off | call audio car|phone | "
+                  "call mic <boost> <pga> | call vol <0-15>\n");
+        return;
+    }
+    if (err != ESP_OK) {
+        ui_printf("[call] comando non inviato: %s\n", err == ESP_ERR_INVALID_STATE ? "vivavoce non collegato" : esp_err_to_name(err));
+        return;
+    }
+    if (!strcmp(a, "mic")) {
+        call_status();
+    }
+}
+
 static void cmd_mic(int argc, char **argv)
 {
     esp_err_t err = ESP_OK;
@@ -461,7 +516,9 @@ static void cmd_mic(int argc, char **argv)
         return;
     }
     if (err != ESP_OK) {
-        ui_printf("# mic: %s\n", err == ESP_ERR_NO_MEM ? "RAM insufficiente" : "niente di registrato");
+        ui_printf("# mic: %s\n", err == ESP_ERR_NO_MEM        ? "RAM insufficiente"
+                                  : strcmp(argv[1], "rec") == 0 ? "c'è una chiamata"
+                                                                : "niente di registrato (dopo il riascolto il buffer si libera)");
         return;
     }
     audio_in_state_t st;
@@ -800,6 +857,8 @@ static void exec_monitor(char *line)
         cmd_bt(argc, argv);
     } else if (!strcmp(cmd, "audio")) {
         cmd_audio(argc, argv);
+    } else if (!strcmp(argv[0], "call")) {
+        cmd_call(argc, argv);
     } else if (!strcmp(argv[0], "mic")) {
         cmd_mic(argc, argv);
     } else if (!strcmp(cmd, "codec")) {

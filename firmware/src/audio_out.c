@@ -19,6 +19,7 @@ static const char *TAG = "audio";
 #define DEFAULT_RATE   44100
 #define RING_BYTES     (24 * 1024)  // ~136 ms a 44.1 kHz stereo 16 bit
 #define PREFETCH_BYTES (6 * 1024)   // ~34 ms: soglia per (ri)partire dopo uno svuotamento
+#define PREFETCH_CALL  (1024)       // in chiamata: 16 ms a 16 kHz, 32 ms a 8 kHz
 #define CHUNK_BYTES    (240 * 4)    // un descrittore DMA = 240 frame stereo
 #define FRAME_BYTES    4
 
@@ -51,6 +52,14 @@ static volatile size_t s_play_pos;     // in campioni registrati
 static volatile bool s_rec_playing;
 static volatile uint16_t s_rec_peak;   // picco della registrazione (per il guadagno in riproduzione)
 static volatile int32_t s_play_gain;   // Q8
+
+// Chiamata (hfp.c): il microfono va in una FIFO mono letta dallo stack Bluetooth
+#define CALL_FIFO 1024                 // campioni (64 ms a 16 kHz)
+#define CALL_FIFO_MAX_FILL 960         // oltre, si scarta: la latenza non deve crescere
+static int16_t s_call_fifo[CALL_FIFO];
+static volatile uint32_t s_call_wr, s_call_rd;
+static volatile bool s_call_mode;
+static volatile uint32_t s_call_drop, s_call_short;
 static int phase;                      // 0..s_decim-1 dentro il campione in riproduzione
 
 static uint8_t ulaw_enc(int s)
@@ -106,6 +115,12 @@ static void fill_playback(int16_t *out, size_t frames)
     if (pos >= len) {
         phase = 0;
         s_rec_playing = false;
+        // Riascolto finito: la RAM torna al Bluetooth (il task di lettura non la usa: non sta registrando)
+        uint8_t *b = s_rec_buf;
+        s_rec_buf = NULL;
+        s_rec_cap = 0;
+        s_rec_len = 0;
+        free(b);
     }
 }
 
@@ -128,10 +143,20 @@ static void reader_task(void *arg)
             nacc = 0;
             acc = 0;
         }
+        bool call = s_call_mode;
         for (size_t i = 0; i + 1 < n; i += 2) {
             int v = in[i];  // sinistro (DATSEL=01 lo mette su entrambi gli slot)
             int a = v < 0 ? -v : v;
             if (a > pk) pk = a > 32767 ? 32767 : a;
+            if (call) {
+                uint32_t wr = s_call_wr;
+                if (wr - s_call_rd < CALL_FIFO_MAX_FILL) {
+                    s_call_fifo[wr % CALL_FIFO] = (int16_t)v;
+                    s_call_wr = wr + 1;
+                } else {
+                    s_call_drop++;
+                }
+            }
             if (!rec) {
                 continue;
             }
@@ -267,7 +292,7 @@ static void writer_task(void *arg)
         }
 
         size_t buffered = RING_BYTES - xRingbufferGetCurFreeSize(s_ring);
-        if (!playing && buffered >= PREFETCH_BYTES) {
+        if (!playing && buffered >= (s_call_mode ? PREFETCH_CALL : PREFETCH_BYTES)) {
             playing = true;
         }
 
@@ -438,6 +463,9 @@ uint16_t audio_in_take_peak(void)
 
 esp_err_t audio_in_record(uint32_t ms)
 {
+    if (s_call_mode) {
+        return ESP_ERR_INVALID_STATE;  // in chiamata il microfono è del telefono
+    }
     s_recording = false;
     s_rec_playing = false;
     vTaskDelay(pdMS_TO_TICKS(30));  // il task di lettura finisce il blocco in corso
@@ -503,4 +531,33 @@ void audio_in_get(audio_in_state_t *st)
     st->pos = s_play_pos;
     st->rec_peak = s_rec_peak;
     st->gain_x100 = (int)(s_play_gain * 100 / 256);
+}
+
+void audio_call_mode(bool on)
+{
+    s_call_rd = s_call_wr;
+    s_call_drop = s_call_short = 0;
+    s_call_mode = on;
+}
+
+size_t audio_call_mic_read(int16_t *dst, size_t samples)
+{
+    uint32_t rd = s_call_rd, wr = s_call_wr;
+    size_t n = 0;
+    while (n < samples && rd != wr) {
+        dst[n++] = s_call_fifo[rd % CALL_FIFO];
+        rd++;
+    }
+    s_call_rd = rd;
+    if (n < samples) {
+        s_call_short++;
+        memset(dst + n, 0, (samples - n) * sizeof(int16_t));
+    }
+    return n;
+}
+
+void audio_call_stats(uint32_t *dropped, uint32_t *short_reads)
+{
+    *dropped = s_call_drop;
+    *short_reads = s_call_short;
 }

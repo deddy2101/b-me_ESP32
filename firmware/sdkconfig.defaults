@@ -22,3 +22,14 @@ CONFIG_BT_BLE_ENABLED=n
 # Stack BT sul core 0; CAN e audio sul core 1
 CONFIG_BT_BLUEDROID_PINNED_TO_CORE_0=y
 CONFIG_BTDM_CTRL_PINNED_TO_CORE_0=y
+
+# Vivavoce: HFP Hands-Free (HF client). L'audio della chiamata (SCO) passa via HCI e il codec
+# interno di Bluedroid (CVSD 8 kHz, mSBC 16 kHz) dà/prende PCM: microfono e altoparlante sono
+# il WM8960 sull'I2S (hfp.c).
+CONFIG_BT_HFP_ENABLE=y
+CONFIG_BT_HFP_CLIENT_ENABLE=y
+CONFIG_BT_HFP_AG_ENABLE=n
+CONFIG_BT_HFP_AUDIO_DATA_PATH_HCI=y
+CONFIG_BT_HFP_WBS_ENABLE=y
+CONFIG_BTDM_CTRL_BR_EDR_MAX_SYNC_CONN=1
+CONFIG_BTDM_CTRL_BR_EDR_SCO_DATA_PATH_HCI=y

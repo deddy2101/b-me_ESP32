@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "audio_out.h"
+#include "bt_work.h"
 #include "esp_a2dp_api.h"
 #include "esp_avrc_api.h"
 #include "esp_bt.h"
@@ -16,6 +17,7 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "hfp.h"
 #include "nvs.h"
 #include "ui.h"
 #include "wm8960.h"
@@ -227,6 +229,11 @@ static void work_post(work_fn_t fn, uint16_t event, const void *param, size_t si
     }
 }
 
+void bt_work_post(bt_work_fn_t fn, uint16_t event, const void *param, size_t size)
+{
+    work_post(fn, event, param, size, false);
+}
+
 static void work_task(void *arg)
 {
     work_t w;
@@ -425,6 +432,7 @@ static void a2d_work(uint16_t event, void *param)
             reset_track();
             apply_scan_mode();
             esp_bt_gap_read_remote_name(s.peer);
+            hfp_connect(s.peer);  // di solito lo apre il telefono; se no lo chiediamo noi
             ui_printf("[bt] connesso a %02X:%02X:%02X:%02X:%02X:%02X\n", s.peer[0], s.peer[1], s.peer[2], s.peer[3],
                       s.peer[4], s.peer[5]);
         } else if (p->conn_stat.state == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
@@ -462,7 +470,7 @@ static void a2d_work(uint16_t event, void *param)
     case ESP_A2D_AUDIO_CFG_EVT: {
         uint32_t rate = sbc_rate(p->audio_cfg.mcc.cie.sbc_info.samp_freq);
         ui_printf("[bt] SBC %lu Hz\n", (unsigned long)rate);
-        if (rate) {
+        if (rate && !hfp_audio_active()) {  // in chiamata la frequenza è quella della voce
             audio_out_set_rate(rate);
             if (wm8960_present()) {
                 wm8960_set_rate(rate);
@@ -485,6 +493,9 @@ static void a2d_cb(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param)
 
 static void a2d_data_cb(const uint8_t *data, uint32_t len)
 {
+    if (hfp_audio_active()) {
+        return;  // in chiamata il buffer porta la voce, a un'altra frequenza
+    }
     audio_out_push(data, len);
 }
 
@@ -828,6 +839,7 @@ esp_err_t bt_audio_disconnect(void)
     LOCK();
     esp_err_t err = s.t.connected ? esp_a2d_sink_disconnect(s.peer) : ESP_ERR_INVALID_STATE;
     UNLOCK();
+    hfp_disconnect();
     return err;
 }
 
@@ -893,9 +905,9 @@ esp_err_t bt_audio_init(const char *name)
 
     esp_bt_gap_register_callback(gap_cb);
     esp_bt_gap_set_device_name(name);
-    // Classe del dispositivo: Audio/Video, "Car audio" (minor 0x08), servizi Rendering + Audio
+    // Classe del dispositivo: Audio/Video, "Car audio" (minor 0x08), servizi Rendering + Audio + Telefonia
     esp_bt_cod_t cod = {.minor = 0x08, .major = ESP_BT_COD_MAJOR_DEV_AV,
-                        .service = ESP_BT_COD_SRVC_RENDERING | ESP_BT_COD_SRVC_AUDIO};
+                        .service = ESP_BT_COD_SRVC_RENDERING | ESP_BT_COD_SRVC_AUDIO | ESP_BT_COD_SRVC_TELEPHONY};
     esp_bt_gap_set_cod(cod, ESP_BT_SET_COD_ALL);
     // Display + sì/no: col telefono si fa il confronto numerico, il codice compare sul quadro
     esp_bt_io_cap_t iocap = ESP_BT_IO_CAP_IO;
@@ -912,6 +924,9 @@ esp_err_t bt_audio_init(const char *name)
     esp_a2d_register_callback(a2d_cb);
     ESP_RETURN_ON_ERROR(esp_a2d_sink_init(), TAG, "a2dp sink");
     esp_a2d_sink_register_data_callback(a2d_data_cb);
+    if (hfp_init() != ESP_OK) {
+        ESP_LOGW(TAG, "vivavoce (HFP) non avviato: la musica funziona lo stesso");
+    }
 
     apply_scan_mode();
     ESP_LOGI(TAG, "pronto: '%s', heap libero %lu", name, (unsigned long)esp_get_free_heap_size());

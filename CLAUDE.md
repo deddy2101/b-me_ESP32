@@ -47,15 +47,18 @@
   simboli di alimentazione.
 - I pin in `firmware/src/pins.h` devono coincidere con lo schema.
 
-## Stato (2026-11-25)
+## Stato (2026-12-05)
 
 Firmware di test scritto e compilato (devkit e d1mini): sniffer (log candump, tabella ID,
 autobaud, filtro), slcan, Bluetooth A2DP/AVRCP, driver WM8960, emulatore Blue&Me (`bme_emu.c`,
 protocollo in `docs/protocollo.md`), cruscotto (`api.c` + `host/`).
 Provato al banco (DevKit + WM8960, niente transceiver): Bluetooth con iPhone (metadati, comandi),
-audio in I2S fino al DAC (livelli visti dal cruscotto), I2C del codec, cruscotto. **Mai provati**:
-CAN, uscita cassa/linea all'ascolto, emulatore. L'iPhone non manda la posizione nel brano
-(`pos` resta -1).
+audio in I2S fino al DAC, uscita sulle casse, I2C del codec, cruscotto, microfono (`mic rec/play`) e
+**vivavoce HFP** (`hfp.c`, comando `call`): chiamata vera con iPhone in mSBC 16 kHz, voce nei due
+sensi. **Mai provati**: CAN, emulatore (anche la parte telefono). L'iPhone non manda la posizione
+nel brano (`pos` resta -1).
+RAM: con A2DP + HFP collegati restano ~44 KB di heap (minimo ~31). Le copie grandi (tabella ID)
+si allocano solo quando servono; il buffer di `mic rec` si libera dopo il riascolto.
 Schema KiCad pronto (ERC 0). Pezzi ordinati: TJA1055T/3, adattatori SO14, WM8960 SparkFun,
 cavo OBD a 16 pin. Prossimi passi: montaggio, prova sul banco, sniff in auto (vedi README).
 

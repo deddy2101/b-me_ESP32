@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "audio_out.h"
+#include "hfp.h"
 #include "bme_emu.h"
 #include "bt_audio.h"
 #include "can_bus.h"
@@ -220,6 +221,8 @@ void api_send_state(void)
     wm8960_get_state(&cd);
     can_stats_t cs;
     can_bus_get_stats(&cs);
+    hfp_state_t hf;
+    hfp_get(&hf);
     bme_emu_stats_t em;
     bme_emu_get_stats(&em);
     settings_t *c = settings();
@@ -251,6 +254,26 @@ void api_send_state(void)
     put_int("bonded", t.bonded);
     put_int("pin", t.pair_pin);
     put_bool("pin_wait", t.pair_wait);
+    close_obj();
+
+    put(",\"hf\":{");
+    put_bool("conn", hf.connected);
+    put_int("call", hf.call);
+    put_int("sco", hf.sco);
+    put_str("num", hf.number);
+    put_bool("held", hf.held);
+    put_bool("wait", hf.waiting);
+    put_int("sig", hf.signal);
+    put_int("batt", hf.battery);
+    put_int("vol", hf.spk_vol);
+    put_bool("inband", hf.inband);
+    put_bool("vr", hf.vr);
+    put_uint("rx", hf.rx_bytes);
+    put_uint("tx", hf.tx_bytes);
+    put_uint("mic_short", hf.mic_short);
+    put_uint("mic_drop", hf.mic_drop);
+    put_int("boost", hf.mic_boost);
+    put_int("pga", hf.mic_pga);
     close_obj();
 
     put(",\"au\":{");
@@ -355,9 +378,11 @@ void api_send_regs(void)
 
 void api_send_ids(void)
 {
-    static monitor_id_t ids[256];
+    // Un pezzo alla volta: niente copia intera della tabella (10 KB) in RAM
+    static monitor_id_t ids[IDS_PER_LINE];
     uint32_t full = 0;
-    size_t n = monitor_copy_ids(ids, 256, &full);
+    size_t n = 0;
+    monitor_copy_ids(ids, 0, 0, &n, &full);
     int64_t now = esp_timer_get_time();
     size_t parts = n ? (n + IDS_PER_LINE - 1) / IDS_PER_LINE : 1;
     for (size_t part = 0; part < parts; part++) {
@@ -368,8 +393,10 @@ void api_send_ids(void)
         put_uint("full", full);
         // [id, ext, rtr, len, "dati", mask byte cambiati, conteggio, cambi, periodo ms, età ms]
         put("\"l\":[");
-        for (size_t i = part * IDS_PER_LINE; i < n && i < (part + 1) * IDS_PER_LINE; i++) {
-            monitor_id_t *e = &ids[i];
+        size_t got = monitor_copy_ids(ids, part * IDS_PER_LINE, IDS_PER_LINE, NULL, NULL);
+        for (size_t k = 0; k < got; k++) {
+            size_t i = part * IDS_PER_LINE + k;
+            monitor_id_t *e = &ids[k];
             char data[17] = "";
             for (int b = 0; b < e->len && b < 8; b++) {
                 snprintf(data + 2 * b, 3, "%02X", e->data[b]);

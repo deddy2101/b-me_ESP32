@@ -1,6 +1,7 @@
 #include "monitor.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_timer.h"
@@ -128,7 +129,13 @@ void monitor_print_ids(void)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     size_t n = s_nids;
-    static id_entry_t copy[MAX_IDS];  // statica: 256 voci non stanno sullo stack della console
+    // Copia su misura, solo per la durata della stampa (la RAM serve al Bluetooth)
+    id_entry_t *copy = malloc((n ? n : 1) * sizeof(id_entry_t));
+    if (!copy) {
+        xSemaphoreGive(s_lock);
+        ui_printf("# tabella degli ID: RAM insufficiente per la copia (%u voci)\n", (unsigned)n);
+        return;
+    }
     memcpy(copy, s_ids, n * sizeof(id_entry_t));
     uint32_t full = s_table_full;
     xSemaphoreGive(s_lock);
@@ -168,13 +175,20 @@ void monitor_print_ids(void)
     if (full) {
         ui_printf("# tabella piena: %lu frame di ID nuovi non registrati\n", (unsigned long)full);
     }
+    free(copy);
 }
 
-size_t monitor_copy_ids(monitor_id_t *out, size_t max, uint32_t *full)
+size_t monitor_copy_ids(monitor_id_t *out, size_t start, size_t max, size_t *total, uint32_t *full)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    size_t n = s_nids < max ? s_nids : max;
-    memcpy(out, s_ids, n * sizeof(id_entry_t));
+    size_t n = start < s_nids ? s_nids - start : 0;
+    if (n > max) {
+        n = max;
+    }
+    memcpy(out, s_ids + start, n * sizeof(id_entry_t));
+    if (total) {
+        *total = s_nids;
+    }
     if (full) {
         *full = s_table_full;
     }
