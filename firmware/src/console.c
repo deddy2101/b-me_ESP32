@@ -773,6 +773,19 @@ static void cmd_emu(int argc, char **argv)
     } else if (!strcmp(a, "clear")) {
         bme_emu_panel_clear();
         return;
+    } else if (!strcmp(a, "raw") && argc >= 4) {
+        // emu raw 2A CARTELLA|ARTISTA|TITOLO  (spazi nei campi: usare '_' -> ' ')
+        char spec[128];
+        strlcpy(spec, argv[3], sizeof(spec));
+        for (char *c = spec; *c; c++) {
+            if (*c == '_') {
+                *c = ' ';
+            }
+        }
+        if (!bme_emu_raw_text((uint8_t)strtoul(argv[2], NULL, 16), spec)) {
+            ui_printf("# emu raw: testo troppo lungo\n");
+        }
+        return;
     } else if (!strcmp(a, "panel")) {
         if (argc >= 3) {
             bme_emu_set_panel_repeat(!strcmp(argv[2], "once") ? 0 : atoi(argv[2]));

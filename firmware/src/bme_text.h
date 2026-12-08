@@ -13,10 +13,16 @@ typedef struct {
 
 // Brano: cartella (può essere NULL), artista (max 14 caratteri), titolo (max 18).
 // Ritorna il numero di frame (0 = errore).
+// Esperimento: campi separati da '|' ("" = codice di fine) con il tipo del messaggio dato
+size_t bme_text_raw_stream(const char *spec, uint8_t type, bme_frame8_t *out, size_t max);
 size_t bme_text_music(const char *folder, const char *artist, const char *title, bme_frame8_t *out, size_t max);
 
 // Come bme_text_music, ma il titolo è una finestra già normalizzata (bme_text_scroll), scritta
 // senza togliere gli spazi in testa e in coda. Al massimo 18 caratteri.
+// Con un quarto campo (extra): la radio della Panda toglie l'etichetta "FOLDER:" e in riga 2 mostra
+// il tempo del brano (prova del 2026-12-08)
+size_t bme_text_music_window_x(const char *folder, const char *artist, const char *window, const char *extra,
+                               bme_frame8_t *out, size_t max);
 size_t bme_text_music_window(const char *folder, const char *artist, const char *window, bme_frame8_t *out,
                              size_t max);
 

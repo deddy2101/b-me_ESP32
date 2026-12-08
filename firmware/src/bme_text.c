@@ -120,8 +120,36 @@ static void put_raw(bits_t *b, const char *s)
     }
 }
 
-static size_t music_frames(const char *folder, const char *artist, const char *title, int raw_title,
-                           bme_frame8_t *out, size_t max)
+// Esperimento: campi separati da '|' ("" = codice di fine), tipo del messaggio scelto a mano
+size_t bme_text_raw_stream(const char *spec, uint8_t type, bme_frame8_t *out, size_t max)
+{
+    bits_t b = {0};
+    char field[64];
+    const char *p = spec;
+    for (;;) {
+        const char *bar = strchr(p, '|');
+        size_t n = bar ? (size_t)(bar - p) : strlen(p);
+        if (n >= sizeof(field)) n = sizeof(field) - 1;
+        memcpy(field, p, n);
+        field[n] = 0;
+        if (field[0]) put_string(&b, field, 18);
+        else put6(&b, CODE_END);
+        if (!bar) break;
+        put6(&b, CODE_SEP);
+        p = bar + 1;
+    }
+    size_t frames = (b.bits + 47) / 48;
+    if (b.overflow || frames == 0 || frames > max || frames > 16) return 0;
+    for (size_t i = 0; i < frames; i++) {
+        out[i].data[0] = (uint8_t)(((frames - 1) << 4) | i);
+        out[i].data[1] = type;
+        memcpy(&out[i].data[2], &b.buf[i * 6], 6);
+    }
+    return frames;
+}
+
+static size_t music_frames_x(const char *folder, const char *artist, const char *title, int raw_title,
+                             const char *extra, bme_frame8_t *out, size_t max)
 {
     bits_t b = {0};
     if (folder && *folder) put_string(&b, folder, 14);
@@ -131,6 +159,10 @@ static size_t music_frames(const char *folder, const char *artist, const char *t
     put6(&b, CODE_SEP);
     if (raw_title) put_raw(&b, title);
     else put_string(&b, title, 18);
+    if (extra) {
+        put6(&b, CODE_SEP);
+        put_string(&b, extra, 14);
+    }
     size_t frames = (b.bits + 47) / 48;
     if (b.overflow || frames == 0 || frames > max || frames > 16) return 0;
     for (size_t i = 0; i < frames; i++) {
@@ -141,9 +173,22 @@ static size_t music_frames(const char *folder, const char *artist, const char *t
     return frames;
 }
 
+static size_t music_frames(const char *folder, const char *artist, const char *title, int raw_title,
+                           bme_frame8_t *out, size_t max)
+{
+    return music_frames_x(folder, artist, title, raw_title, NULL, out, max);
+}
+
 size_t bme_text_music(const char *folder, const char *artist, const char *title, bme_frame8_t *out, size_t max)
 {
     return music_frames(folder, artist, title, 0, out, max);
+}
+
+size_t bme_text_music_window_x(const char *folder, const char *artist, const char *window, const char *extra,
+                               bme_frame8_t *out, size_t max)
+{
+    if (strlen(window) > 18) return 0;
+    return music_frames_x(folder, artist, window, 1, extra, out, max);
 }
 
 size_t bme_text_music_window(const char *folder, const char *artist, const char *window, bme_frame8_t *out,

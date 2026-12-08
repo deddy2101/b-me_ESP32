@@ -196,6 +196,12 @@
 #define BME_KEY_LONG_MS       1500
 #define BME_KEY_PAIR_MS       5000
 #define BME_MENU_TIMEOUT_MS   10000
+// Viste della radio, si cambiano con la freccia giù fuori dal menu (salvata in NVS):
+//   TEMPO    riga 1 "TITOLO - ARTISTA", riga 2 tempo del brano (flusso con un quarto campo)
+//   ARTISTA  riga 1 titolo, riga 2 "ARTIST:" (cartella vuota)
+//   CARTELLA riga 1 "TITOLO - ARTISTA", riga 2 "FOLDER:"
+#define BME_TEXT_TIME_FOLDER  "BT"     // cartella della vista TEMPO (vuota non funziona)
+#define BME_TEXT_EXTRA        "EXTRA"  // quarto campo della vista TEMPO, come nella prova che ha funzionato
 #define BME_MENU_MSG_MS       4000
 
 // ---------------------------------------------------------------- tempi

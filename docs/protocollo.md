@@ -125,9 +125,17 @@ l'allineamento ("errore TCM") l'emulatore risponde alla diagnosi su `18DA61F1` �
 | `0A194005` | testo della radio per il quadro (stazione, "MP"), che il quadro **non mostra più** dopo la nuova configurazione |
 
 La radio mostra 12 caratteri per riga e non scorre da sola: l'emulatore fa scorrere
-"TITOLO - ARTISTA" di un carattere ogni 500 ms. La riga 2 è sempre "FOLDER:" o "ARTIST:" seguita da
-4 caratteri (`MENU`, `BT`, `TEL`; con la musica vuota). In chiamata la radio mostra la sua scritta
-fissa "B&ME PHONE".
+"TITOLO - ARTISTA" di un carattere ogni 500 ms. La riga 2 la impagina la radio: "FOLDER:" + 4
+caratteri se c'è la cartella, "ARTIST:" + artista se la cartella è vuota (`MENU`, `BT`, `TEL` per
+menu, accoppiamento e chiamata). In chiamata la radio mostra la sua scritta fissa "B&ME PHONE".
+
+Prova dei tipi di messaggio (`emu raw <tipo> <campi>`, 2026-12-08): i tipi `26`, `2E`, `3A`, `22`,
+`2B`, `0A` e i flussi con 1 o 2 campi non cambiano l'etichetta. **Con un quarto campo**
+(`ABCD|ARTISTA|TITOLO|EXTRA`, mandato una volta sola) l'etichetta sparisce e la riga 2 mostra il
+**tempo del brano**. Rimandando il testo ogni 500 ms (scorrimento) la radio resta su "FOLDER:";
+con la cartella vuota pure. Viste con la freccia giù (salvate in NVS): TEMPO (quarto campo,
+cartella `BT`, testo mandato solo al cambio, senza scorrimento), ARTISTA, CARTELLA. **Da verificare**
+se la vista TEMPO col testo fermo passa davvero al tempo e dopo quanti secondi.
 
 ### Quadro
 
@@ -144,7 +152,8 @@ invio, anche uguale, lo fa ridisegnare e lampeggiare. Quindi l'emulatore:
 
 ### Frecce della radio e menu
 
-Fuori dal menu, con la radio sulla nostra sorgente: destra = brano successivo, sinistra = precedente,
+Fuori dal menu, con la radio sulla nostra sorgente: giù = vista successiva della radio,
+destra = brano successivo, sinistra = precedente,
 sinistra tenuta 1,5 s = play/pausa, destra tenuta 5 s = accoppiamento. **Su** apre il menu sul quadro
 (e sulla radio): su/giù scorrono, destra conferma, sinistra esce, si chiude da solo dopo 10 s.
 

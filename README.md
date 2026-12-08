@@ -53,6 +53,7 @@ Comandi principali (`help` per l'elenco completo):
 | `sleep auto 15` | sleep del TJA1055 dopo 15 s di bus fermo (si risveglia col traffico) |
 | `bt pin off` | accoppiamento senza codice (Just Works) |
 | `bt pb <numero>` | cerca il nome di un numero nella rubrica del telefono |
+| `emu raw 2A A\|B\|C` | esperimento: testo alla radio con tipo e campi a scelta (`_` = spazio) |
 
 In auto la scheda si usa senza PC con le frecce della radio (menu sul quadro, accoppiamento,
 brano successivo/precedente): vedi [protocollo](docs/protocollo.md#frecce-della-radio-e-menu).

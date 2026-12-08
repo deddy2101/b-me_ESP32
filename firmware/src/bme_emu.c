@@ -334,6 +334,35 @@ static void on_buttons(const twai_message_t *m)
     }
 }
 
+// ---------------------------------------------------------------- viste della radio
+typedef enum { VIEW_TIME, VIEW_ARTIST, VIEW_FOLDER, VIEW_N } view_t;
+static uint8_t s_view = VIEW_TIME;
+static bool s_text_special;  // menu, chiamata, accoppiamento: riga 2 con l'etichetta (cartella)
+static const char *const s_view_names[VIEW_N] = {"VISTA TEMPO", "VISTA ARTISTA", "VISTA CARTELLA"};
+
+static void view_load(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("bme", NVS_READONLY, &h) == ESP_OK) {
+        uint8_t v;
+        if (nvs_get_u8(h, "view", &v) == ESP_OK && v < VIEW_N) {
+            s_view = v;
+        }
+        nvs_close(h);
+    }
+}
+
+static void view_next(void)
+{
+    s_view = (uint8_t)((s_view + 1) % VIEW_N);
+    nvs_handle_t h;
+    if (nvs_open("bme", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "view", s_view);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
 // ---------------------------------------------------------------- frecce della radio e menu
 static uint16_t s_key;           // tasto premuto ora (BME_KEY_*), 0 = nessuno
 static int64_t s_key_start_ms;
@@ -496,7 +525,15 @@ static void key_press(uint16_t key)
     bool usable = s_st.radio_bm == 1 || h.call != HFP_CALL_IDLE;  // il menu solo sulla nostra sorgente
     if (key == BME_KEY_UP || key == BME_KEY_DOWN) {
         if (!s_menu) {
-            if (key != BME_KEY_UP || !usable) {
+            if (!usable) {
+                return;
+            }
+            if (key == BME_KEY_DOWN) {
+                if (h.call == HFP_CALL_IDLE) {
+                    view_next();
+                    menu_msg(s_view_names[s_view]);
+                    ui_printf("[emu] radio: %s\n", s_view_names[s_view]);
+                }
                 return;
             }
             s_menu = true;
@@ -602,6 +639,7 @@ static void on_radio_audio(const twai_message_t *m)
         return;
     }
     s_st.radio_bm = bm;
+    s_text_key[0] = 0;  // testo da capo: nella vista TEMPO non si ripete da solo
     bt_track_t t;
     bt_audio_get(&t);
     ui_printf("[emu] radio: sorgente %s%s\n", bm ? "Blue&Me" : "altra",
@@ -772,8 +810,14 @@ static void clean_artist(const char *in, char *out, size_t outsize)
 // Riga 1 della radio: "TITOLO - ARTISTA", che scorre se non ci sta. Chiamata ogni BME_SCROLL_MS:
 // con lo scorrimento ogni chiamata manda il testo spostato di un carattere, altrimenti lo ripete
 // solo quando cambia o ogni BME_TEXT_REPEAT_MS.
+static int64_t s_text_pause_until;  // "emu raw": il testo normale tace per 10 s
+
+
 static void schedule_text(const bt_track_t *t, const char *folder, int64_t at)
 {
+    if (now_ms() < s_text_pause_until) {
+        return;
+    }
     bool have_track = t->connected && (t->title[0] || t->artist[0]);
     if (!have_track) {
         s_text_key[0] = 0;
@@ -786,13 +830,26 @@ static void schedule_text(const bt_track_t *t, const char *folder, int64_t at)
     clean_artist(t->artist, artist, sizeof(artist));
     bme_text_normalize(t->title, 60, ti, sizeof(ti));
     bme_text_normalize(artist, 60, ar, sizeof(ar));
-    snprintf(line, sizeof(line), "%s%s%s", ti, ti[0] && ar[0] ? " - " : "", ar);
+    view_t view = s_text_special ? VIEW_FOLDER : (view_t)s_view;
+    if (view == VIEW_ARTIST && ti[0]) {
+        strlcpy(line, ti, sizeof(line));  // l'artista va in riga 2
+        folder = "";
+    } else if (view == VIEW_TIME) {
+        // serve una cartella non vuota (come nella prova riuscita): con quella vuota la radio
+        // torna a "FOLDER:" dopo un attimo. Non si vede.
+        snprintf(line, sizeof(line), "%s%s%s", ti, ti[0] && ar[0] ? " - " : "", ar);
+        folder = BME_TEXT_TIME_FOLDER;
+    } else {
+        snprintf(line, sizeof(line), "%s%s%s", ti, ti[0] && ar[0] ? " - " : "", ar);
+    }
     char key[sizeof(s_text_key)];
-    snprintf(key, sizeof(key), "%s\x1f%s", folder, line);
+    snprintf(key, sizeof(key), "%d%s\x1f%s", view, folder, line);
     int64_t now = now_ms();
     bool changed = strcmp(key, s_text_key) != 0;
-    bool scroll = strlen(line) > BME_RADIO_COLS;
-    if (!changed && !scroll && now - s_text_last_ms < BME_TEXT_REPEAT_MS) {
+    // Vista TEMPO: la radio passa dal "FOLDER:" al tempo solo se il testo resta fermo per qualche
+    // secondo, quindi niente scorrimento né ripetizioni: si manda solo al cambio
+    bool scroll = view != VIEW_TIME && strlen(line) > BME_RADIO_COLS;
+    if (!changed && (view == VIEW_TIME || (!scroll && now - s_text_last_ms < BME_TEXT_REPEAT_MS))) {
         return;
     }
     strlcpy(s_text_key, key, sizeof(s_text_key));
@@ -812,7 +869,8 @@ static void schedule_text(const bt_track_t *t, const char *folder, int64_t at)
     char win[BME_RADIO_COLS + 1];
     bme_text_scroll(line, s_scroll_pos, BME_RADIO_COLS, win, sizeof(win));
     bme_frame8_t f[BME_TEXT_MAX_FRAMES];
-    size_t n = bme_text_music_window(folder, artist, win, f, BME_TEXT_MAX_FRAMES);
+    size_t n = bme_text_music_window_x(folder, artist, win, view == VIEW_TIME ? BME_TEXT_EXTRA : NULL, f,
+                                       BME_TEXT_MAX_FRAMES);
     for (size_t i = 0; i < n; i++) {
         twai_message_t m = frame(BME_ID_TEXT, f[i].data, 8);
         schedule(&m, at + (int64_t)i * BME_TEXT_GAP_MS);
@@ -1049,6 +1107,7 @@ static void periodic(int64_t now)
     m = frame(BME_ID_WATCHDOG, wd2, 8);
     schedule(&m, now + 250 + BME_WATCHDOG_GAP_MS);
 
+    s_text_special = menu || call || voice || t.pair_pin >= 0 || now < s_pair_until_ms;
     schedule_text(&t, folder, now + 400);
     schedule_text(&t, folder, now + 400 + BME_SCROLL_MS);
     bool panel = s_st.radio_bm == 1 || call || voice || t.pair_pin >= 0 || now < s_pair_until_ms;
@@ -1154,6 +1213,7 @@ void bme_emu_init(void)
     s_st.radio_bm = -1;
     proxi_load();
     panel_repeat_load();
+    view_load();
     s_mode = (emu_mode_t)settings()->emu_mode;
     can_bus_set_tap(tap);
     xTaskCreatePinnedToCore(emu_task, "bme_emu", 4096, NULL, 8, NULL, 1);
@@ -1210,6 +1270,27 @@ void bme_emu_set_folder(const char *folder)
     taskENTER_CRITICAL(&s_text_mux);
     strlcpy(s_folder, folder ? folder : "", sizeof(s_folder));
     taskEXIT_CRITICAL(&s_text_mux);
+}
+
+bool bme_emu_raw_text(uint8_t type, const char *spec)
+{
+    bme_frame8_t f[16];
+    size_t n = bme_text_raw_stream(spec, type, f, 16);
+    if (!n) {
+        return false;
+    }
+    s_text_pause_until = now_ms() + 10000;
+    s_text_key[0] = 0;  // dopo la pausa il testo normale riparte da capo
+    for (size_t i = 0; i < n; i++) {
+        if (i) {
+            vTaskDelay(pdMS_TO_TICKS(BME_TEXT_GAP_MS));
+        }
+        twai_message_t m = frame(BME_ID_TEXT, f[i].data, 8);
+        tx_now(&m);
+        ui_printf("[emu] raw %02X%02X%02X%02X%02X%02X%02X%02X\n", f[i].data[0], f[i].data[1], f[i].data[2],
+                  f[i].data[3], f[i].data[4], f[i].data[5], f[i].data[6], f[i].data[7]);
+    }
+    return true;
 }
 
 void bme_emu_panel_clear(void)
