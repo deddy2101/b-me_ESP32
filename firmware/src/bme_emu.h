@@ -19,6 +19,9 @@ void bme_emu_set_log(bool on);
 // (in prova stampano soltanto, spento non fanno nulla).
 void bme_emu_panel_text(const char *text, bool menu);
 void bme_emu_panel_clear(void);
+// Brano sul quadro: dopo ogni giro si toglie e si rimanda dopo seconds s (0 = una volta a brano)
+void bme_emu_set_panel_repeat(int seconds);
+int bme_emu_get_panel_repeat(void);
 
 // Testo del brano fisso al posto di quello del Bluetooth (NULL, NULL = torna al Bluetooth) e
 // cartella mostrata davanti al brano ("" = nessuna). Non salvati: al riavvio si riparte dal Bluetooth.

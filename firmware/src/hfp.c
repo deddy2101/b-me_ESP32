@@ -11,6 +11,7 @@
 #include "esp_check.h"
 #include "esp_hf_client_api.h"
 #include "esp_log.h"
+#include "pbap.h"
 #include "freertos/FreeRTOS.h"
 #include "ui.h"
 #include "wm8960.h"
@@ -134,6 +135,7 @@ static void update_call(void)
     s.st.call = c;
     if (c == HFP_CALL_IDLE) {
         s.st.number[0] = 0;
+        s.st.name[0] = 0;
         s.st.held = false;
     }
     portEXIT_CRITICAL(&s_mux);
@@ -153,10 +155,23 @@ static void set_number(const char *n)
     portENTER_CRITICAL(&s_mux);
     bool changed = strncmp(s.st.number, n, HFP_NUMBER_MAX) != 0;
     strlcpy(s.st.number, n, sizeof(s.st.number));
+    if (changed) {
+        s.st.name[0] = 0;
+    }
     portEXIT_CRITICAL(&s_mux);
     if (changed) {
         ui_printf("[hfp] numero %s\n", n);
+        pbap_lookup(n);
     }
+}
+
+void hfp_set_name(const char *number, const char *name)
+{
+    portENTER_CRITICAL(&s_mux);
+    if (!strncmp(s.st.number, number, HFP_NUMBER_MAX)) {
+        strlcpy(s.st.name, name, sizeof(s.st.name));
+    }
+    portEXIT_CRITICAL(&s_mux);
 }
 
 static void reset_state(void)
@@ -166,6 +181,7 @@ static void reset_state(void)
     s.st.call = HFP_CALL_IDLE;
     s.st.held = s.st.waiting = s.st.vr = s.st.inband = false;
     s.st.number[0] = 0;
+    s.st.name[0] = 0;
     s.st.signal = s.st.battery = -1;
     portEXIT_CRITICAL(&s_mux);
     s.ind_call = s.ind_setup = 0;
@@ -188,6 +204,7 @@ static void hf_work(uint16_t event, void *param)
             memcpy(s.peer, p->conn_stat.remote_bda, 6);
             s.st.connected = true;
             ui_printf("[hfp] vivavoce collegato (funzioni del telefono 0x%lx)\n", (unsigned long)p->conn_stat.peer_feat);
+            pbap_connect(s.peer);
         } else if (p->conn_stat.state == ESP_HF_CLIENT_CONNECTION_STATE_DISCONNECTED) {
             if (s_audio_on) {
                 audio_stop();
@@ -274,8 +291,16 @@ static void hf_work(uint16_t event, void *param)
 
 static void hf_cb(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_t *param)
 {
-    hf_evt_t e = {.p = *param};
+    // RING (ESP_HF_CLIENT_RING_IND_EVT) arriva con param NULL: copiarlo manda in crash la scheda
+    hf_evt_t e = {0};
+    if (param) {
+        e.p = *param;
+    }
     const char *str = NULL;
+    if (!param) {
+        bt_work_post(hf_work, event, &e, sizeof(e));
+        return;
+    }
     switch (event) {
     case ESP_HF_CLIENT_CLIP_EVT: str = param->clip.number; break;
     case ESP_HF_CLIENT_CCWA_EVT: str = param->ccwa.number; break;
@@ -298,6 +323,9 @@ esp_err_t hfp_init(void)
     reset_state();
     ESP_RETURN_ON_ERROR(esp_hf_client_register_callback(hf_cb), TAG, "callback");
     ESP_RETURN_ON_ERROR(esp_hf_client_init(), TAG, "init");
+    if (pbap_init() != ESP_OK) {
+        ESP_LOGW(TAG, "rubrica (PBAP) non disponibile");
+    }
     return ESP_OK;
 }
 

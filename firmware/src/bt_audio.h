@@ -41,6 +41,8 @@ typedef struct {
     int bonded;            // telefoni accoppiati salvati
     int32_t pair_pin;      // codice dell'accoppiamento in corso (6 cifre), -1 = nessuno
     bool pair_wait;        // codice in attesa di conferma (modo manuale)
+    uint32_t paired_seq;   // cresce a ogni telefono nuovo accoppiato
+    char paired_name[32];  // nome dell'ultimo telefono accoppiato
 } bt_track_t;
 
 typedef enum {
@@ -69,10 +71,14 @@ esp_err_t bt_audio_disconnect(void);
 esp_err_t bt_audio_connect_last(void);
 // on: visibile per BT_DISCOVER_WINDOW_S secondi (poi solo i telefoni già accoppiati)
 void bt_audio_set_discoverable(bool on);
+void bt_audio_pair_mode(void);  // visibile per BT_DISCOVER_WINDOW_S s anche con un telefono collegato
 // Accoppiamento con confronto numerico: il codice va sul quadro. auto = l'ESP32 accetta subito
 // (si conferma sul telefono), manuale = aspetta bt_audio_pair_reply (tasto OK al volante, console)
 void bt_audio_set_pair_manual(bool manual);
 bool bt_audio_get_pair_manual(void);
+// on = confronto numerico (codice sul quadro), off = senza codice (Just Works); salvato in NVS
+void bt_audio_set_pin(bool on);
+bool bt_audio_get_pin(void);
 esp_err_t bt_audio_pair_reply(bool accept);
 // Telefoni salvati, dal più recente: ritorna quanti, mac in out (max BT_MAX_PHONES)
 int bt_audio_phones(uint8_t out[][6], int max);

@@ -65,7 +65,8 @@
 #define BME_ID_BUTTONS       BME_ID(BME_TOPIC_BUTTONS, BME_NODE_BODY)    // 06354000
 #endif
 #ifndef BME_ID_RADIO_AUDIO
-#define BME_ID_RADIO_AUDIO   BME_ID(BME_TOPIC_AUDIO_CH, BME_NODE_RADIO)  // 06314005
+// Sorgente della radio. Doblò: 06314005, byte 4 bit 0x10. Panda 319: 0A114005, vedi sotto.
+#define BME_ID_RADIO_AUDIO   BME_ID(0x0A11, BME_NODE_RADIO)  // 0A114005
 #endif
 // Risposte PROXI degli altri nodi: (id & MASK) == MATCH, escluso il body e noi
 #ifndef BME_PROXI_OTHERS_MASK
@@ -100,6 +101,19 @@
 // (log del Doblò: 1C all'avvio, 1E a regime). Se il frame del body è più corto si usa questo:
 #define BME_STATUS_DEFAULT    0x1E
 #define BME_STATUS_LEN        2
+// Byte 1 dello stato del body: con il bit 0x04 la rete è attiva (0E, 1C, 1E). A chiave tolta il
+// body passa a 1A, poi 1B (tutti zitti) e 18 (sleep): se in quella finestra trasmette qualcuno la
+// rete si risveglia e il ciclo ricomincia (Panda 319, sniff del 2026-12-08). Senza il bit si tace.
+#define BME_STATUS_ACTIVE     0x04
+
+// ---------------------------------------------------------------- diagnosi (UDS su ISO-TP)
+// MultiECUScan, a fine allineamento PROXI, scrive il blocco 2023 anche al Blue&Me ("TCM") a
+// questo indirizzo (sniff del 2026-12-08: dopo body 40, quadro 60 e C0 prova 61, senza risposta).
+// Rispondiamo come il quadro: sessione ok, letture rifiutate (7F 22 31), scrittura 2023 accettata.
+#define BME_ID_DIAG_REQ       0x18DA61F1u  // tester -> noi
+#define BME_ID_DIAG_RESP      0x18DAF161u  // noi -> tester
+#define BME_DIAG_DID_PROXI    0x2023
+#define BME_DIAG_SESSION_RESP {0x00, 0x32, 0x01, 0xF4}  // P2 e P2* dopo 50 xx, come body e quadro
 
 // ---------------------------------------------------------------- PROXI (1E11)
 // Il body manda una richiesta vuota; gli altri nodi rispondono con 6 byte, uguali per tutti.
@@ -118,9 +132,11 @@
 #define BME_AUDIO_MEDIA       0x84  // la radio rende selezionabile la sorgente Blue&Me
 #define BME_AUDIO_LOCKED      0x04  // byte 6: canale "bloccato" (menu aperto, telefonata)
 
-// Dalla radio: byte 4, bit 0x10 = sta suonando la sorgente Blue&Me
-#define BME_RADIO_BM_BYTE     4
-#define BME_RADIO_BM_MASK     0x10
+// Dalla radio (Panda 319, sniff del 2026-12-08): 0A114005 byte 0 con i bit 0xA0 accesi = suona la
+// sorgente Blue&Me (F8, B8, E4, E0), spenti sulle altre (58 FM, 44); byte 1-2 = frequenza FM
+// (0376 = 88,6 MHz). Sul Doblò era 06314005 byte 4 bit 0x10. Vale se (byte & MASK) == MASK.
+#define BME_RADIO_BM_BYTE     0
+#define BME_RADIO_BM_MASK     0xA0
 
 // ---------------------------------------------------------------- tempo del brano (0809)
 // Byte 0-1: minuti e secondi scritti in decimale (12:34 -> 12 34), poi 48 78 00 00 00 00
@@ -135,9 +151,18 @@
 #define BME_TEXT_TYPE_MUSIC   0x2A  // byte 1 dei frame "brano"
 #define BME_TEXT_REPEAT_MS    5000  // ripetizione del brano mentre è collegato un telefono
 #define BME_TEXT_GAP_MS       15    // tra i frame di un testo (Doblò: circa 19 ms)
+#define BME_RADIO_COLS        12    // caratteri per riga del display della radio (Panda 319, Continental)
+#define BME_SCROLL_MS         500   // un passo dello scorrimento del titolo
+#define BME_SCROLL_PAUSE      4     // passi fermi all'inizio del testo
 // Senza brano il Blue&Me originale manda questo, 1 Hz:
 #define BME_TEXT_IDLE         {0x00, 0x28, 0, 0, 0, 0, 0, 0}
 // Prefissi dei 2 frame del testo sul quadro (16 bit ciascuno)
+#define BME_PANEL_COLS          14    // caratteri della riga del quadro (Panda 319, Comfort 1 riga)
+// Il testo sul quadro resta fisso e blocca il computer di bordo finché non si manda il frame
+// vuoto: si mostra il brano per un giro di scorrimento e poi si toglie.
+// Finito il giro si toglie, il quadro mostra "MP play" e dopo questi secondi si rimanda il brano
+// (0 = una volta sola a brano). Si cambia con "emu panel <sec>|once", salvato in NVS.
+#define BME_PANEL_REPEAT_S      1
 #define BME_PANEL_PREFIX_1      0x1016
 #define BME_PANEL_PREFIX_2      0x1116
 #define BME_PANEL_MENU_PREFIX_1 0x101A
@@ -154,6 +179,24 @@
 #define BME_BTN_MENU     0x0080
 #define BME_BTN_WINDOWS  0x0040
 #define BME_BTN_DEBOUNCE_MS 300
+
+// Frecce della radio (Panda 319, sniff 2026-12-08): 06314005, acceso finché il tasto è premuto
+// (frame ogni 0,5 s e al cambio). Codice = byte0 << 8 | byte1. I tasti 1-6 non vanno sul CAN;
+// MEDIA (byte 0 bit 0x08) resta alla radio.
+//   fuori dal menu: destra = brano successivo, sinistra = precedente (tenuta = play/pausa),
+//                   su = apre il menu, destra tenuta BME_KEY_PAIR_MS = accoppiamento
+//   nel menu:       su/giù = voce, destra = conferma, sinistra = esce
+#ifndef BME_ID_RADIO_KEYS
+#define BME_ID_RADIO_KEYS     BME_ID(BME_TOPIC_AUDIO_CH, BME_NODE_RADIO)  // 06314005
+#endif
+#define BME_KEY_UP            0x0100  // byte 0 bit 0x01
+#define BME_KEY_DOWN          0x0080  // byte 1 bit 0x80
+#define BME_KEY_PREV          0x0040  // byte 1 bit 0x40, freccia sinistra
+#define BME_KEY_NEXT          0x0020  // byte 1 bit 0x20, freccia destra
+#define BME_KEY_LONG_MS       1500
+#define BME_KEY_PAIR_MS       5000
+#define BME_MENU_TIMEOUT_MS   10000
+#define BME_MENU_MSG_MS       4000
 
 // ---------------------------------------------------------------- tempi
 #define BME_PERIOD_MS        1000  // frame periodici (canale audio, tempo, watchdog)

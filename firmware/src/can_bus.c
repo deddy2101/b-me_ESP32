@@ -90,6 +90,7 @@ static void set_out(int pin, int level)
 // Ordine dei cambi: salendo prima STB_N poi EN, scendendo prima EN poi STB_N, così non si passa
 // mai da "go-to-sleep" (STB_N=0 EN=1), che spegnerebbe l'INH.
 static volatile bool s_tja_active;
+static volatile bool s_asleep;  // go-to-sleep dato da noi, CAN fermo
 
 static void tja1055_mode(bool active)
 {
@@ -234,6 +235,7 @@ static void stop_locked(void)
 
 esp_err_t can_bus_start(bus_id_t bus, uint32_t bitrate, bool listen_only)
 {
+    s_asleep = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     stop_locked();
     esp_err_t err = start_locked(bus, bitrate, listen_only);
@@ -261,9 +263,21 @@ void can_bus_sleep(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     stop_locked();
     s_tja_active = false;
+    s_asleep = true;
     set_out(PIN_BCAN_STB, 0);
     set_out(PIN_BCAN_EN, 1);
     xSemaphoreGive(s_lock);
+}
+
+// In sleep il TJA1055 segnala il risveglio dal bus portando bassi RXD ed ERR_N (e rialza INH).
+// Se l'ESP32 resta alimentato (USB) non si riavvia: il CAN va fatto ripartire da qui.
+bool can_bus_wake_pending(void)
+{
+    if (!s_asleep) {
+        return false;
+    }
+    return (PIN_BCAN_ERR >= 0 && gpio_get_level(PIN_BCAN_ERR) == 0) ||
+           (PIN_BCAN_RX >= 0 && gpio_get_level(PIN_BCAN_RX) == 0);
 }
 
 bool can_bus_running(void)

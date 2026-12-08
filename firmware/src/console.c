@@ -20,6 +20,7 @@
 #include "freertos/task.h"
 #include "hfp.h"
 #include "monitor.h"
+#include "pbap.h"
 #include "pins.h"
 #include "settings.h"
 #include "slcan.h"
@@ -113,6 +114,8 @@ static void cmd_help(void)
         "#  bt disconnect|connect  stacca il telefono / richiama l'ultimo\n"
         "#  bt discover on|off     visibile per l'accoppiamento (3 minuti; all'accensione da solo)\n"
         "#  bt pin [auto|manual|ok|no]  codice sul quadro: conferma sul telefono o anche con OK\n"
+        "#  bt pin off|on          accoppiamento senza codice (Just Works) / col codice\n"
+        "#  bt pb [numero]         rubrica del telefono: stato / cerca il nome di un numero\n"
         "#  bt phones              telefoni salvati (max 5, al sesto si toglie il meno recente)\n"
         "#  bt swvol on|off        applica il volume ai campioni (di solito lo fa la radio)\n"
         "#  bt forget|quiet|verbose\n"
@@ -143,6 +146,7 @@ static void cmd_help(void)
         "#  emu text <testo>       testo sul quadro (max 16), 'emu menu <testo>' con le frecce, 'emu clear'\n"
         "#  emu title [art|]tit|off brano fisso al posto del Bluetooth; emu folder <testo>|album|blank|off\n"
         "#  emu ch <hex>|auto       canale audio forzato (81 telefono, 84 media)\n"
+        "#  emu panel <sec>|once    brano sul quadro: ripetuto dopo <sec> s / una volta a brano\n"
         "#  autostart on|off       avvia il CAN all'accensione\n"
         "#  reboot\n");
 }
@@ -368,6 +372,13 @@ static void cmd_bt(int argc, char **argv)
     }
     else if (!strcmp(arg, "discover") && argc >= 3) bt_audio_set_discoverable(on_arg(argv[2]));
     else if (!strcmp(arg, "swvol") && argc >= 3) audio_out_set_apply_volume(on_arg(argv[2]));
+    else if (!strcmp(arg, "pb")) {
+        if (argc >= 3) {
+            pbap_lookup(argv[2]);
+        }
+        ui_printf("[pbap] rubrica %s\n", pbap_connected() ? "collegata" : "non collegata");
+        return;
+    }
     else if (!strcmp(arg, "forget")) { bt_audio_forget_all(); ui_printf("[bt] accoppiamenti cancellati\n"); }
     else if (!strcmp(arg, "pin")) {
         const char *a = argc >= 3 ? argv[2] : "";
@@ -379,9 +390,15 @@ static void cmd_bt(int argc, char **argv)
             }
         } else if (!strcmp(a, "auto") || !strcmp(a, "manual")) {
             bt_audio_set_pair_manual(!strcmp(a, "manual"));
+        } else if (!strcmp(a, "on") || !strcmp(a, "off")) {
+            bt_audio_set_pin(!strcmp(a, "on"));
         }
         bt_track_t t;
         bt_audio_get(&t);
+        if (!bt_audio_get_pin()) {
+            ui_printf("[bt] accoppiamento senza codice (bt pin on per riattivarlo)\n");
+            return;
+        }
         ui_printf("[bt] conferma %s", bt_audio_get_pair_manual() ? "manuale (OK al volante o bt pin ok)" : "automatica (sul telefono)");
         if (t.pair_pin >= 0) {
             ui_printf(", codice %06ld%s", (long)t.pair_pin, t.pair_wait ? " in attesa" : "");
@@ -755,6 +772,17 @@ static void cmd_emu(int argc, char **argv)
         return;
     } else if (!strcmp(a, "clear")) {
         bme_emu_panel_clear();
+        return;
+    } else if (!strcmp(a, "panel")) {
+        if (argc >= 3) {
+            bme_emu_set_panel_repeat(!strcmp(argv[2], "once") ? 0 : atoi(argv[2]));
+        }
+        int r = bme_emu_get_panel_repeat();
+        if (r) {
+            ui_printf("# brano sul quadro: un giro, poi di nuovo dopo %d s\n", r);
+        } else {
+            ui_printf("# brano sul quadro: un giro a ogni cambio di brano\n");
+        }
         return;
     } else {
         ui_printf("# emu | emu off|dry|on | emu log on|off | emu text|menu <testo> | emu title [art|]tit|off | emu folder <testo>|off | emu clear\n");

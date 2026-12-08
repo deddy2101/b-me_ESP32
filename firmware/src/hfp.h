@@ -32,6 +32,7 @@ typedef struct {
     bool held;               // c'è una chiamata in attesa
     bool waiting;            // seconda chiamata in arrivo durante una attiva
     char number[HFP_NUMBER_MAX];  // numero della chiamata (CLIP/CLCC), vuoto se non noto
+    char name[48];           // nome in rubrica (PBAP), vuoto se non noto
     int signal;              // 0..5, -1 = non noto
     int battery;             // 0..5, -1 = non noto
     int spk_vol;             // 0..15, volume chiesto dal telefono
@@ -47,6 +48,7 @@ typedef struct {
 
 esp_err_t hfp_init(void);  // dopo esp_bluedroid_enable
 void hfp_get(hfp_state_t *st);
+void hfp_set_name(const char *number, const char *name);  // da pbap.c: vale solo se è ancora quel numero
 bool hfp_audio_active(void);  // audio della chiamata sull'auto: la musica A2DP si scarta
 
 esp_err_t hfp_connect(const uint8_t bda[6]);

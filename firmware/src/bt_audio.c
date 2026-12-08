@@ -41,12 +41,14 @@ static struct {
     bool vol_ntf;        // il telefono aspetta la notifica di cambio volume
     bool vol_capable;    // il telefono ha registrato almeno una volta la notifica del volume
     bool allow_discover;
+    bool pair_mode;        // accoppiamento chiesto: visibile anche con un telefono collegato
     int hold_key;        // tasto tenuto premuto: niente rilascio automatico (-1 = nessuno)
     int64_t discover_until_ms;  // fine della finestra di visibilità
     int32_t pair_pin;    // -1 = nessun accoppiamento in corso
     uint8_t pair_bda[6];
     bool pair_wait;      // CFM_REQ non ancora risposto (modo manuale)
     bool pair_manual;
+    bool pin_off;        // senza codice (Just Works): niente confronto numerico
     int64_t pair_until_ms;  // il codice resta sul quadro fino a qui
 } s;
 
@@ -284,7 +286,8 @@ static void print_pos(void)
 
 static bool discoverable_now(void)
 {
-    return !s.t.connected && s.allow_discover && now_ms() < s.discover_until_ms;
+    // pair_mode: chiesto dall'utente (freccia avanti tenuta), visibile anche con un telefono collegato
+    return (!s.t.connected || s.pair_mode) && s.allow_discover && now_ms() < s.discover_until_ms;
 }
 
 static void apply_scan_mode(void)
@@ -330,7 +333,21 @@ static void gap_work(uint16_t event, void *param)
         }
         UNLOCK();
         if (p->auth_cmpl.stat == ESP_BT_STATUS_SUCCESS) {
-            ui_printf("[bt] accoppiato con '%s'\n", p->auth_cmpl.device_name);
+            uint8_t list[LRU_MAX][6];
+            int n = lru_load(list);
+            bool is_new = lru_find(list, n, p->auth_cmpl.bda) < 0;
+            ui_printf("[bt] accoppiato con '%s'%s\n", p->auth_cmpl.device_name, is_new ? " (nuovo)" : "");
+            if (is_new || s.pair_mode) {
+                // telefono nuovo, o accoppiamento chiesto dall'utente (anche lo stesso telefono
+                // riaccoppiato): fatto, la scheda torna invisibile
+                LOCK();
+                s.t.paired_seq++;
+                strlcpy(s.t.paired_name, (const char *)p->auth_cmpl.device_name, sizeof(s.t.paired_name));
+                s.pair_mode = false;
+                s.discover_until_ms = 0;
+                apply_scan_mode();
+                UNLOCK();
+            }
             lru_update(p->auth_cmpl.bda, true);
             enforce_limit();
         } else {
@@ -768,6 +785,30 @@ void bt_audio_set_pair_manual(bool manual)
     }
 }
 
+static void apply_iocap(void)
+{
+    // Display + sì/no: confronto numerico col codice sul quadro; senza codice: Just Works
+    esp_bt_io_cap_t iocap = s.pin_off ? ESP_BT_IO_CAP_NONE : ESP_BT_IO_CAP_IO;
+    esp_bt_gap_set_security_param(ESP_BT_SP_IOCAP_MODE, &iocap, sizeof(iocap));
+}
+
+void bt_audio_set_pin(bool on)
+{
+    s.pin_off = !on;
+    apply_iocap();
+    nvs_handle_t h;
+    if (nvs_open("bt", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "pinoff", s.pin_off);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+bool bt_audio_get_pin(void)
+{
+    return !s.pin_off;
+}
+
 bool bt_audio_get_pair_manual(void)
 {
     return s.pair_manual;
@@ -855,10 +896,21 @@ esp_err_t bt_audio_connect_last(void)
     return esp_a2d_sink_connect(last);
 }
 
+void bt_audio_pair_mode(void)
+{
+    LOCK();
+    s.allow_discover = true;
+    s.pair_mode = true;
+    s.discover_until_ms = now_ms() + BT_DISCOVER_WINDOW_S * 1000LL;
+    apply_scan_mode();
+    UNLOCK();
+}
+
 void bt_audio_set_discoverable(bool on)
 {
     LOCK();
     s.allow_discover = on;
+    s.pair_mode = false;
     if (on) {
         s.discover_until_ms = now_ms() + BT_DISCOVER_WINDOW_S * 1000LL;
     }
@@ -887,6 +939,9 @@ esp_err_t bt_audio_init(const char *name)
         if (nvs_get_u8(h, "pairman", &v) == ESP_OK) {
             s.pair_manual = v;
         }
+        if (nvs_get_u8(h, "pinoff", &v) == ESP_OK) {
+            s.pin_off = v;
+        }
         nvs_close(h);
     }
     reset_track();
@@ -909,9 +964,7 @@ esp_err_t bt_audio_init(const char *name)
     esp_bt_cod_t cod = {.minor = 0x08, .major = ESP_BT_COD_MAJOR_DEV_AV,
                         .service = ESP_BT_COD_SRVC_RENDERING | ESP_BT_COD_SRVC_AUDIO | ESP_BT_COD_SRVC_TELEPHONY};
     esp_bt_gap_set_cod(cod, ESP_BT_SET_COD_ALL);
-    // Display + sì/no: col telefono si fa il confronto numerico, il codice compare sul quadro
-    esp_bt_io_cap_t iocap = ESP_BT_IO_CAP_IO;
-    esp_bt_gap_set_security_param(ESP_BT_SP_IOCAP_MODE, &iocap, sizeof(iocap));
+    apply_iocap();
 
     esp_avrc_ct_register_callback(avrc_ct_cb);
     ESP_RETURN_ON_ERROR(esp_avrc_ct_init(), TAG, "avrc ct");
