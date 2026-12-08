@@ -110,7 +110,18 @@ static void put_string(bits_t *b, const char *s, size_t maxlen)
     }
 }
 
-size_t bme_text_music(const char *folder, const char *artist, const char *title, bme_frame8_t *out, size_t max)
+// Stringa già normalizzata scritta così com'è: gli spazi in testa e in coda restano (finestra
+// dello scorrimento: deve avere sempre la stessa larghezza, la radio centra il testo)
+static void put_raw(bits_t *b, const char *s)
+{
+    for (; *s; s++) {
+        int c = char_code((unsigned char)*s);
+        put6(b, (unsigned)(c >= 0 ? c : 0x28));
+    }
+}
+
+static size_t music_frames(const char *folder, const char *artist, const char *title, int raw_title,
+                           bme_frame8_t *out, size_t max)
 {
     bits_t b = {0};
     if (folder && *folder) put_string(&b, folder, 14);
@@ -118,7 +129,8 @@ size_t bme_text_music(const char *folder, const char *artist, const char *title,
     put6(&b, CODE_SEP);
     put_string(&b, artist, 14);
     put6(&b, CODE_SEP);
-    put_string(&b, title, 18);
+    if (raw_title) put_raw(&b, title);
+    else put_string(&b, title, 18);
     size_t frames = (b.bits + 47) / 48;
     if (b.overflow || frames == 0 || frames > max || frames > 16) return 0;
     for (size_t i = 0; i < frames; i++) {
@@ -129,11 +141,47 @@ size_t bme_text_music(const char *folder, const char *artist, const char *title,
     return frames;
 }
 
-size_t bme_text_panel(const char *text, int menu, bme_frame8_t *out, size_t max)
+size_t bme_text_music(const char *folder, const char *artist, const char *title, bme_frame8_t *out, size_t max)
+{
+    return music_frames(folder, artist, title, 0, out, max);
+}
+
+size_t bme_text_music_window(const char *folder, const char *artist, const char *window, bme_frame8_t *out,
+                             size_t max)
+{
+    if (strlen(window) > 18) return 0;
+    return music_frames(folder, artist, window, 1, out, max);
+}
+
+size_t bme_text_scroll(const char *norm, size_t pos, size_t cols, char *out, size_t outsize)
+{
+    static const char gap[] = "   ";
+    size_t len = strlen(norm), loop = len + sizeof(gap) - 1;
+    if (!outsize) return 0;
+    if (len <= cols || cols + 1 > outsize) {
+        size_t n = len < outsize - 1 ? len : outsize - 1;
+        memcpy(out, norm, n);
+        out[n] = 0;
+        return n;
+    }
+    for (size_t i = 0; i < cols; i++) {
+        size_t k = (pos + i) % loop;
+        out[i] = k < len ? norm[k] : ' ';
+    }
+    out[cols] = 0;
+    return cols;
+}
+
+static size_t panel_frames(const char *text, int raw, int menu, bme_frame8_t *out, size_t max)
 {
     if (max < 2) return 0;
     bits_t b = {0};
-    put_string(&b, text, 16);
+    if (raw) {
+        if (strlen(text) > 16) return 0;
+        put_raw(&b, text);
+    } else {
+        put_string(&b, text, 16);
+    }
     uint16_t p1 = menu ? BME_PANEL_MENU_PREFIX_1 : BME_PANEL_PREFIX_1;
     uint16_t p2 = menu ? BME_PANEL_MENU_PREFIX_2 : BME_PANEL_PREFIX_2;
     out[0].data[0] = p1 >> 8;
@@ -143,4 +191,14 @@ size_t bme_text_panel(const char *text, int menu, bme_frame8_t *out, size_t max)
     memcpy(&out[0].data[2], &b.buf[0], 6);
     memcpy(&out[1].data[2], &b.buf[6], 6);
     return 2;
+}
+
+size_t bme_text_panel(const char *text, int menu, bme_frame8_t *out, size_t max)
+{
+    return panel_frames(text, 0, menu, out, max);
+}
+
+size_t bme_text_panel_window(const char *window, bme_frame8_t *out, size_t max)
+{
+    return panel_frames(window, 1, 0, out, max);
 }

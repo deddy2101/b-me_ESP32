@@ -45,6 +45,16 @@ static void norm(const char *in, size_t maxlen, const char *expected)
     printf("%s normalize \"%s\" -> \"%s\"\n", ok ? "ok  " : "FAIL", in, out);
 }
 
+static void scroll(const char *norm, size_t pos, const char *expected)
+{
+    char out[20];
+    bme_text_scroll(norm, pos, 12, out, sizeof(out));
+    if (strcmp(out, expected)) {
+        printf("FAIL scroll %zu: '%s' invece di '%s'\n", pos, out, expected);
+        fails++;
+    }
+}
+
 int main(void)
 {
     music("BOHEMIAN RHAPSODY", "Queen", NULL, "302A03F72041067F 312A35A4D0614319 322AA1D4CC6DE68F 332A900000000000");
@@ -62,6 +72,22 @@ int main(void)
     norm("Don't stop   ", 14, "DON T STOP");
     norm("25°C §3", 14, "25\xB0" "C \xA7" "3");
     norm("\xF0\x9F\x8E\xB5 emoji", 14, "EMOJI");
+
+    scroll("CORTO", 3, "CORTO");
+    scroll("POCKETFUL OF SUNSHINE", 0, "POCKETFUL OF");
+    scroll("POCKETFUL OF SUNSHINE", 10, "OF SUNSHINE ");
+    scroll("POCKETFUL OF SUNSHINE", 20, "E   POCKETFU");
+    scroll("POCKETFUL OF SUNSHINE", 24, "POCKETFUL OF");
+    {
+        // la finestra con gli spazi in testa resta larga 12: la radio centra il testo
+        bme_frame8_t f[BME_TEXT_MAX_FRAMES];
+        size_t a = bme_text_music_window(NULL, "X", "  ABC       ", f, BME_TEXT_MAX_FRAMES);
+        size_t b = bme_text_music_window(NULL, "X", "ABCDEFGHIJKL", f, BME_TEXT_MAX_FRAMES);
+        if (!a || a != b) {
+            printf("FAIL window: %zu frame invece di %zu\n", a, b);
+            fails++;
+        }
+    }
 
     printf(fails ? "\n%d test falliti\n" : "\ntutti i test ok\n", fails);
     return fails != 0;
