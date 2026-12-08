@@ -100,6 +100,8 @@ andranno sul quadro tramite 0x0A394021.
 
 ## Prima prova in auto (sniff)
 
+Checklist completa passo-passo: [`docs/prova-auto.md`](docs/prova-auto.md).
+
 1. Banco: flash, monitor, accoppia il telefono e controlla che arrivino i metadati `[bt]`.
 2. Auto, quadro acceso, ESP32 alimentato da USB (portatile): collega **solo** B-CAN H/L e massa.
 3. `auto` per trovare il bitrate, poi `ids` per vedere i nodi presenti.
