@@ -46,6 +46,8 @@ void can_bus_set_tap(can_rx_cb_t cb);
 
 esp_err_t can_bus_start(bus_id_t bus, uint32_t bitrate, bool listen_only);
 void can_bus_stop(void);
+// Ferma il CAN e manda il TJA1055 in sleep (INH aperto: il buck si spegne)
+void can_bus_sleep(void);
 bool can_bus_running(void);
 
 // Solo in modo normale (non listen-only)

@@ -95,6 +95,7 @@ static void cmd_help(void)
         "#  bitrate 50k|125k|500k  33.3k 50k 83.3k 100k 125k 250k 500k 800k 1M\n"
         "#  auto [ms]              trova il bitrate (solo ascolto, default 700 ms per prova)\n"
         "#  start | stop           avvia/ferma il CAN\n"
+        "#  sleep                  TJA1055 in sleep: INH si apre e il buck si spegne (start lo risveglia)\n"
         "#  listen                 solo ascolto (default, non trasmette niente)\n"
         "#  normal                 modo normale: manda ACK e permette 'send'\n"
         "#  log all|changes|off    tutti i frame / solo se i dati cambiano / nessuno\n"
@@ -802,6 +803,9 @@ static void exec_monitor(char *line)
         cmd_auto(argv[1]);
     } else if (!strcmp(cmd, "start")) {
         restart_can();
+    } else if (!strcmp(cmd, "sleep")) {
+        ui_printf("# TJA1055 in go-to-sleep: INH si apre, il buck si spegne\n");
+        can_bus_sleep();
     } else if (!strcmp(cmd, "stop")) {
         can_bus_stop();
         ui_printf("# CAN fermo\n");

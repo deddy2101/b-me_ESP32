@@ -254,6 +254,18 @@ void can_bus_stop(void)
     xSemaphoreGive(s_lock);
 }
 
+// Go-to-sleep del TJA1055 (STB_N=0 EN=1 per almeno 50 us, td(sleep)): INH si apre e il buck
+// si spegne. Si esce dallo sleep con un frame sul bus o rimettendo STB_N alto (start).
+void can_bus_sleep(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    stop_locked();
+    s_tja_active = false;
+    set_out(PIN_BCAN_STB, 0);
+    set_out(PIN_BCAN_EN, 1);
+    xSemaphoreGive(s_lock);
+}
+
 bool can_bus_running(void)
 {
     return s_running;
