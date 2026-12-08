@@ -5,7 +5,9 @@ gli ID, i valori e i tempi)**.
 
 Fonte: Francesco Montefoschi, Fiat Doblò 263, [fmntf/fiatcan](https://github.com/fmntf/fiatcan):
 `FiatProtocol.py`, `initproxi.c`, `CanOneHertzLoop.py`, `TextMessage.py` e i log in `Traces/`.
-**Niente è ancora verificato sulla Panda 319.**
+Le tabelle sotto vengono dal Doblò. **Quello che vale sulla Panda 319, provato in auto il
+2026-12-08, è nella sezione [Panda 319](#panda-319-provato-in-auto-2026-12-08)**, e dove le due cose
+differiscono vince la Panda (i valori in `bme_ids.h` sono già quelli della Panda).
 
 ## ID
 
@@ -72,6 +74,98 @@ Caratteri da 6 bit (`0`–`9` = 1–10, `.` = 11, `A`–`Z` = 12–37, spazio = 
 Le stringhe vengono messe in maiuscolo, senza accenti (`perché` → `PERCHE`); i caratteri che non
 esistono diventano spazi. `firmware/test/test_bme_text.c` confronta i frame con quelli che produce
 l'algoritmo di Montefoschi.
+
+## Panda 319 (provato in auto, 2026-12-08)
+
+Sniff completo in `riferimenti/sniff-radio-20261208.txt` (non versionato, con i `MARK` di ogni prova).
+
+### Nodi e rete
+
+Nodi sul B-CAN: 4000 body, 4001 motore, 4002/4006 (dal C-CAN attraverso il gateway), 4003 quadro,
+4005 radio, 401A (airbag?), 4021 noi.
+
+Stato della rete `0E094000`, byte 1: `0E`/`1C` all'avvio, `1E` a regime; a chiave spenta `1A`, poi
+`1B` (tutti zitti), poi `18` (sonno). Il bit `0x04` acceso = rete attiva (`BME_STATUS_ACTIVE`).
+**L'emulatore tace quando il bit è spento**: se trasmettesse nella finestra `1B`→`18` la rete si
+risveglierebbe e l'auto non andrebbe più a dormire (era il LED sempre acceso). Con `sleep auto 15`
+dopo 15 s di bus fermo il TJA1055 va in sleep e il buck si spegne; se arriva traffico (ERR_N o RXD
+bassi) il CAN riparte da solo (`can_bus_wake_pending`).
+
+### PROXI e allineamento
+
+Al primo avvio dopo la configurazione il body chiede `1E114000` e ogni nodo risponde sul suo
+`1E11xxxx` con 6 byte: sulla Panda `063190054510` (codice della vettura). Se il nostro nodo non
+risponde il contachilometri lampeggia. L'emulatore li impara dagli altri nodi e **li salva in NVS**
+(`bme/proxi`), così risponde anche alla prima richiesta dopo un riavvio.
+
+Configurazione del body (UDS su `18DA40F1`, nessuna protezione: niente servizio `27`). MultiECUScan
+fa, per ogni nodo (body `40`, quadro `60`, `C0` e noi `61`): `10 03`, `22 2023` (blocco PROXI, 134
+byte), `22 40A1`/`40A2` (maschere dei nodi), `2E 2023` (scrittura), `22 102A`/`40AA` (verifica).
+Il blocco inizia col codice della vettura. Differenze rispetto all'originale (salvato nello sniff e
+nelle foto in `riferimenti/mes-originale-20261208/`):
+
+| byte | prima → dopo | significato |
+|---|---|---|
+| 29 | `00` → `02` | nodo 0x21 (Blue&Me) nella maschera dei nodi configurati |
+| 37 | `00` → `02` | lo stesso, seconda maschera |
+| 41 | `83` → `C3` | bit `0x40`: probabilmente "telematica/Blue&Me presente" |
+| 49 | `00` → `A0` | audio stereo/mute via CAN + display "Comfort/1 riga" |
+
+Il significato dei byte 41 e 49 va confermato cambiando un'opzione alla volta. Per non far fallire
+l'allineamento ("errore TCM") l'emulatore risponde alla diagnosi su `18DA61F1` → `18DAF161`
+(ISO-TP con flow control `30 00 00`): `10` → `50 xx 00 32 01 F4`, `3E` → `7E 00`, `2E 2023` →
+`6E 20 23`, il resto risposta negativa.
+
+### Radio
+
+| ID | Cosa |
+|---|---|
+| `0A114005` | byte 0 = sorgente: bit `0xA0` accesi = la nostra (`F8`, `B8`, `E4`, `E0`), spenti sulle altre (`58` FM, `44`); byte 1-2 = frequenza FM (`0376` = 88,6 MHz). Sul Doblò era `06314005` byte 4 |
+| `06314005` | tasti, accesi finché premuti: byte 0 bit `01` = su, bit `08` = MEDIA; byte 1 `80` = giù, `40` = sinistra, `20` = destra. I tasti 1–6 non vanno sul CAN |
+| `0A194005` | testo della radio per il quadro (stazione, "MP"), che il quadro **non mostra più** dopo la nuova configurazione |
+
+La radio mostra 12 caratteri per riga e non scorre da sola: l'emulatore fa scorrere
+"TITOLO - ARTISTA" di un carattere ogni 500 ms. La riga 2 è sempre "FOLDER:" o "ARTIST:" seguita da
+4 caratteri (`MENU`, `BT`, `TEL`; con la musica vuota). In chiamata la radio mostra la sua scritta
+fissa "B&ME PHONE".
+
+### Quadro
+
+Riga da **14 caratteri** (display "Comfort/1 riga"). Il testo `0A394021` con prefisso `1016`/`1116`
+**resta fisso e blocca il computer di bordo** (trip, menu) finché non si manda il frame vuoto; ogni
+invio, anche uguale, lo fa ridisegnare e lampeggiare. Quindi l'emulatore:
+
+- manda un testo solo quando cambia;
+- mostra "TITOLO - ARTISTA" per un giro di scorrimento, poi lo toglie e il quadro mostra "MP play";
+  dopo `emu panel <s>` secondi (default 1, `once` = una volta a brano) lo rimanda;
+- in chiamata mostra il nome dalla rubrica (o il numero) e lo stato.
+
+`0C214003` = data e ora in BCD (`HH MM DD MM YYYY`).
+
+### Frecce della radio e menu
+
+Fuori dal menu, con la radio sulla nostra sorgente: destra = brano successivo, sinistra = precedente,
+sinistra tenuta 1,5 s = play/pausa, destra tenuta 5 s = accoppiamento. **Su** apre il menu sul quadro
+(e sulla radio): su/giù scorrono, destra conferma, sinistra esce, si chiude da solo dopo 10 s.
+
+| Voce | Cosa fa |
+|---|---|
+| ACCOPPIA | visibile per 3 minuti anche con un telefono collegato; ad accoppiamento riuscito torna invisibile e mostra "ACCOPPIATO" |
+| RICHIAMA | richiama l'ultimo numero (senza chiamata in corso) |
+| SIRI | assistente vocale (senza chiamata in corso) |
+| AUDIO TELEFONO / AUTO | sposta l'audio della chiamata (solo in chiamata) |
+| INFO | batteria e segnale del telefono |
+| CANCELLA TEL | cancella tutti i telefoni accoppiati: chiede conferma con una seconda destra |
+| ESCI | chiude |
+
+### Telefono
+
+- Accoppiamento senza codice (`bt pin off`, Just Works): l'iPhone non mostrava mai il PIN.
+- Lo squillo (`ESP_HF_CLIENT_RING_IND_EVT`) arriva dallo stack **con il parametro NULL**: copiarlo
+  mandava in crash la scheda e la chiamata tornava sulla radio.
+- Il nome di chi chiama viene dalla rubrica (PBAP, `pbap.c`): ricerca per numero fatta dall'iPhone
+  (~35 ms), se non trova scorre la rubrica intera (~6 s); i nomi trovati restano in NVS (16). Sull'iPhone
+  va concesso l'accesso ai contatti per "deddas Panda".
 
 ## Cosa cambiare se la Panda è diversa
 

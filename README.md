@@ -49,6 +49,13 @@ Comandi principali (`help` per l'elenco completo):
 | `slcan` | passa a slcan per SocketCAN; `!` + Invio per tornare |
 | `emu dry` / `emu on` / `emu off` | emulatore Blue&Me: prova (stampa i frame) / trasmette / spento |
 | `emu` | stato dell'emulatore: richieste del body, PROXI, tasti, sorgente della radio |
+| `emu panel <s>` / `emu panel once` | brano sul quadro: ripetuto dopo `<s>` secondi / una volta a brano |
+| `sleep auto 15` | sleep del TJA1055 dopo 15 s di bus fermo (si risveglia col traffico) |
+| `bt pin off` | accoppiamento senza codice (Just Works) |
+| `bt pb <numero>` | cerca il nome di un numero nella rubrica del telefono |
+
+In auto la scheda si usa senza PC con le frecce della radio (menu sul quadro, accoppiamento,
+brano successivo/precedente): vedi [protocollo](docs/protocollo.md#frecce-della-radio-e-menu).
 
 Il log usa il formato `candump -l`: `(1234.567890) can0 0A394021#0102...`. Le righe di testo
 iniziano con `#` o `[`, quindi per salvare solo i frame basta:

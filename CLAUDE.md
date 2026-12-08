@@ -47,20 +47,18 @@
   simboli di alimentazione.
 - I pin in `firmware/src/pins.h` devono coincidere con lo schema.
 
-## Stato (2026-12-05)
+## Stato (2026-12-08)
 
-Firmware di test scritto e compilato (devkit e d1mini): sniffer (log candump, tabella ID,
-autobaud, filtro), slcan, Bluetooth A2DP/AVRCP, driver WM8960, emulatore Blue&Me (`bme_emu.c`,
-protocollo in `docs/protocollo.md`), cruscotto (`api.c` + `host/`).
-Provato al banco (DevKit + WM8960, niente transceiver): Bluetooth con iPhone (metadati, comandi),
-audio in I2S fino al DAC, uscita sulle casse, I2C del codec, cruscotto, microfono (`mic rec/play`) e
-**vivavoce HFP** (`hfp.c`, comando `call`): chiamata vera con iPhone in mSBC 16 kHz, voce nei due
-sensi. **Mai provati**: CAN, emulatore (anche la parte telefono). L'iPhone non manda la posizione
-nel brano (`pos` resta -1).
-RAM: con A2DP + HFP collegati restano ~44 KB di heap (minimo ~31). Le copie grandi (tabella ID)
-si allocano solo quando servono; il buffer di `mic rec` si libera dopo il riascolto.
-Schema KiCad pronto (ERC 0). Pezzi ordinati: TJA1055T/3, adattatori SO14, WM8960 SparkFun,
-cavo OBD a 16 pin. Prossimi passi: montaggio, prova sul banco, sniff in auto (vedi README).
+**Provato in auto sulla Panda** (dettagli in `docs/protocollo.md`, sezione Panda 319): nodo 4021
+allineato col body via MultiECUScan (PROXI in NVS, risposta UDS su 0x61), sorgente Blue&Me sulla
+radio con titolo che scorre, titolo e chiamante sul quadro, frecce della radio (brani e menu della
+scheda: accoppiamento, richiama, Siri, info, cancella telefoni), vivavoce con nome dalla rubrica
+(PBAP), silenzio quando la rete si spegne e sleep del TJA1055.
+Impostazioni in NVS sulla scheda: CAN normal, autostart, emu on, sleep auto 15, log all, bt pin off.
+Aperti: codec WM8960 "non trovato" in auto (niente audio dalle casse), significato dei byte 41/49
+del blocco PROXI, configurazione PROXI senza MultiECUScan (scrittura `2E 2023` da fare con conferma).
+RAM: con A2DP + HFP + PBAP collegati ~51 KB di heap libero.
+Il quadro tiene fisso il nostro testo e blocca trip/menu: mandarlo solo quando cambia e toglierlo.
 
 ## Emulatore Blue&Me
 
