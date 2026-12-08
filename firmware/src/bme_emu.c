@@ -7,6 +7,7 @@
 #include "bme_text.h"
 #include "bt_audio.h"
 #include "can_bus.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -30,6 +31,13 @@ static sched_t s_sched[SCHED_LEN];
 static volatile emu_mode_t s_mode;
 static volatile int64_t s_last_rx_ms;
 static bme_emu_stats_t s_st;
+
+static const char *EMU_TAG = "emu";
+// Auto-sleep: quando il CAN risulta attivo si memorizza il momento; si conta il bus fermo dal
+// più recente tra questo e l'ultimo frame ricevuto, così al banco (nessun traffico) il timer
+// parte comunque dall'avvio del CAN.
+static int64_t s_can_up_ms;
+static bool s_can_was_up;
 
 // PROXI
 static int64_t s_proxi_pending_until;  // 0 = nessuna richiesta in attesa
@@ -478,6 +486,37 @@ static void periodic(int64_t now)
     schedule_text(&t, folder, now + 400);
 }
 
+// ---------------------------------------------------------------- auto-sleep
+
+// Se abilitato (settings.sleep_auto_s > 0) e il bus tace da abbastanza tempo, manda il TJA1055 in
+// go-to-sleep: INH si apre e il buck si spegne (vedi can_bus_sleep). Mai durante una chiamata, così
+// non si taglia il vivavoce. Funziona anche con l'emulatore spento. Esce dallo sleep da solo al
+// primo frame sul bus (lo risveglia il transceiver).
+static void maybe_auto_sleep(int64_t now)
+{
+    bool up = can_bus_running();
+    if (up && !s_can_was_up) {
+        s_can_up_ms = now;
+    }
+    s_can_was_up = up;
+
+    uint16_t auto_s = settings()->sleep_auto_s;
+    if (!auto_s || !up) {
+        return;
+    }
+    hfp_state_t h;
+    hfp_get(&h);
+    if (h.call != HFP_CALL_IDLE) {
+        return;  // chiamata in corso: non addormentare il bus
+    }
+    int64_t ref = s_last_rx_ms > s_can_up_ms ? s_last_rx_ms : s_can_up_ms;
+    if (now - ref >= (int64_t)auto_s * 1000) {
+        ESP_LOGI(EMU_TAG, "bus fermo da %us: go-to-sleep del TJA1055", (unsigned)auto_s);
+        can_bus_sleep();
+        s_can_was_up = false;
+    }
+}
+
 // ---------------------------------------------------------------- task
 
 static void emu_task(void *arg)
@@ -510,6 +549,7 @@ static void emu_task(void *arg)
                 periodic(now);
             }
         }
+        maybe_auto_sleep(now);
     }
 }
 

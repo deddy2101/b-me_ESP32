@@ -96,6 +96,7 @@ static void cmd_help(void)
         "#  auto [ms]              trova il bitrate (solo ascolto, default 700 ms per prova)\n"
         "#  start | stop           avvia/ferma il CAN\n"
         "#  sleep                  TJA1055 in sleep: INH si apre e il buck si spegne (start lo risveglia)\n"
+        "#  sleep auto <sec>|off   auto-sleep dopo <sec> di bus fermo (0/off = spento, default off)\n"
         "#  listen                 solo ascolto (default, non trasmette niente)\n"
         "#  normal                 modo normale: manda ACK e permette 'send'\n"
         "#  log all|changes|off    tutti i frame / solo se i dati cambiano / nessuno\n"
@@ -173,6 +174,9 @@ static void cmd_status(void)
         ui_printf("# filtro: id %08lX mask %08lX\n", (unsigned long)fid, (unsigned long)fmask);
     }
     ui_printf("# slcan tx %s, heap libero %lu\n", c->slcan_tx ? "on" : "off", (unsigned long)esp_get_free_heap_size());
+    if (c->sleep_auto_s) {
+        ui_printf("# auto-sleep: dopo %u s di bus fermo\n", c->sleep_auto_s);
+    }
     emu_status();
 }
 
@@ -804,8 +808,23 @@ static void exec_monitor(char *line)
     } else if (!strcmp(cmd, "start")) {
         restart_can();
     } else if (!strcmp(cmd, "sleep")) {
-        ui_printf("# TJA1055 in go-to-sleep: INH si apre, il buck si spegne\n");
-        can_bus_sleep();
+        if (argc >= 2 && !strcmp(argv[1], "auto")) {
+            if (argc >= 3 && !strcmp(argv[2], "off")) {
+                c->sleep_auto_s = 0;
+            } else if (argc >= 3) {
+                int s = atoi(argv[2]);
+                c->sleep_auto_s = (uint16_t)(s < 0 ? 0 : (s > 3600 ? 3600 : s));
+            }
+            settings_save();
+            if (c->sleep_auto_s) {
+                ui_printf("# auto-sleep: dopo %u s di bus fermo (mai in chiamata)\n", c->sleep_auto_s);
+            } else {
+                ui_printf("# auto-sleep disattivato\n");
+            }
+        } else {
+            ui_printf("# TJA1055 in go-to-sleep: INH si apre, il buck si spegne\n");
+            can_bus_sleep();
+        }
     } else if (!strcmp(cmd, "stop")) {
         can_bus_stop();
         ui_printf("# CAN fermo\n");

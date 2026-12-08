@@ -36,6 +36,7 @@ typedef struct {
     bool can_autostart;    // avvia il CAN all'accensione (solo monitor)
     uint8_t emu_mode;      // emu_mode_t: emulatore Blue&Me
     bool emu_log;          // stampa i frame trasmessi dall'emulatore
+    uint16_t sleep_auto_s; // auto-sleep del TJA1055 dopo N s di bus fermo (0 = off); mai in chiamata
     // codec WM8960 (applicate all'avvio)
     int8_t line_db;        // uscita di linea verso la radio, -74 = muto
     bool line_on;
