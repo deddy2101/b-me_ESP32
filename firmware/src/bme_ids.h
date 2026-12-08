@@ -104,6 +104,11 @@
 // Byte 1 dello stato del body: con il bit 0x04 la rete è attiva (0E, 1C, 1E). A chiave tolta il
 // body passa a 1A, poi 1B (tutti zitti) e 18 (sleep): se in quella finestra trasmette qualcuno la
 // rete si risveglia e il ciclo ricomincia (Panda 319, sniff del 2026-12-08). Senza il bit si tace.
+// Byte 2 del body: 0x04 = chiave inserita (001E0400006F); senza chiave 001E00000029 (porta aperta,
+// chiusura). Senza chiave si risponde 001A come il quadro ("posso dormire"): rispondendo 001E la rete
+// resta sveglia dopo l'apertura di una porta (sniff 2026-12-08).
+#define BME_STATUS_KEY        0x04
+#define BME_STATUS_SLEEP_OK   0x1A
 #define BME_STATUS_ACTIVE     0x04
 
 // ---------------------------------------------------------------- diagnosi (UDS su ISO-TP)

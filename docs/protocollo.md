@@ -86,6 +86,11 @@ Nodi sul B-CAN: 4000 body, 4001 motore, 4002/4006 (dal C-CAN attraverso il gatew
 
 Stato della rete `0E094000`, byte 1: `0E`/`1C` all'avvio, `1E` a regime; a chiave spenta `1A`, poi
 `1B` (tutti zitti), poi `18` (sonno). Il bit `0x04` acceso = rete attiva (`BME_STATUS_ACTIVE`).
+Byte 2 del body: `04` = chiave inserita (`001E0400006F`); senza chiave `001E00000029` (rete
+svegliata da porta o chiusura). Gli altri nodi rispondono su `0E09xxxx`: il quadro senza chiave
+`001A` ("posso dormire"), la radio `0002`. **Senza chiave l'emulatore risponde `001A`** (salvo
+chiamata o Siri in corso): rispondendo `001E`, dopo l'apertura di una porta il body teneva la rete
+sveglia all'infinito. Con la correzione la rete si spegne (`1B`) da sola.
 **L'emulatore tace quando il bit è spento**: se trasmettesse nella finestra `1B`→`18` la rete si
 risveglierebbe e l'auto non andrebbe più a dormire (era il LED sempre acceso). Con `sleep auto 15`
 dopo 15 s di bus fermo il TJA1055 va in sleep e il buck si spegne; se arriva traffico (ERR_N o RXD

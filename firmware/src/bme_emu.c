@@ -195,6 +195,14 @@ static void on_status(const twai_message_t *m)
         d[0] = m->data[0];
         d[1] = m->data[1];
     }
+    // Senza chiave non teniamo sveglia la rete, salvo una chiamata o Siri in corso
+    if (m->data_length_code >= 3 && !(m->data[2] & BME_STATUS_KEY) && (m->data[1] & BME_STATUS_ACTIVE)) {
+        hfp_state_t h;
+        hfp_get(&h);
+        if (h.call == HFP_CALL_IDLE && !h.vr) {
+            d[1] = BME_STATUS_SLEEP_OK;
+        }
+    }
     twai_message_t r = frame(BME_ID_STATUS, d, BME_STATUS_LEN);
     tx_now(&r);
     s_st.status_replies++;
