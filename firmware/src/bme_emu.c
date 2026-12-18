@@ -179,38 +179,40 @@ static void clear_schedule(void)
 
 // Stato della rete dall'ultimo 0E094000 (vedi BME_STATUS_ACTIVE)
 static bool s_net_active = true;
-// Chiave dall'ultimo 0E094000 (byte 2, BME_STATUS_KEY): -1 = non ancora vista
+// Chiave dall'ultimo 0E094000 (byte 2, BME_STATUS_KEY) e radio accesa da 0A114005 (byte 4,
+// BME_RADIO_OFF_MASK): -1 = non ancora visti
 static int s_key_on = -1;
-static bool s_paused_by_us;    // la musica l'abbiamo messa in pausa noi (chiave, radio spenta o altra sorgente)
+static int s_radio_on = -1;
+static bool s_paused_by_us;    // la musica l'abbiamo messa in pausa noi (radio spenta o altra sorgente)
+static bool s_parked;          // telefono staccato e scheda non connettibile
 static int64_t s_park_at;      // quando staccare il telefono (0 = niente da fare)
-static int64_t s_resume_until; // alla chiave: play appena il telefono è di nuovo collegato, fino a qui
+static int64_t s_resume_until; // dopo la riconnessione: play appena il telefono è collegato, fino a qui
 
-#define KEY_PARK_DELAY_MS  1500   // la pausa AVRCP fa in tempo a partire prima di staccare
-#define KEY_RESUME_MS      40000  // la riconnessione prova più telefoni da 12 s l'uno
+#define PARK_DELAY_MS   1500   // la pausa AVRCP (radio spenta) fa in tempo a partire prima di staccare
+#define RESUME_MS       40000  // la riconnessione prova più telefoni da 12 s l'uno
 
-// Chiave tolta: il telefono va in pausa (come quando la radio lascia la nostra sorgente) e poco
-// dopo si stacca, così l'iPhone salva dove è parcheggiata l'auto; finché non torna la chiave la
-// scheda non è connettibile. Chiave inserita: riconnessione e, se l'avevamo fermata noi e la
-// radio è sul Blue&Me, la musica riparte. first = primo stato visto dall'avvio: niente pausa.
-static void key_changed(bool on, bool first)
+// Chiave tolta E radio spenta: il telefono si stacca (la pausa l'ha già mandata on_radio_audio
+// allo spegnimento della radio), così l'iPhone salva dove è parcheggiata l'auto, e la scheda resta
+// non connettibile. Con la radio accesa a chiave tolta il Bluetooth funziona normalmente.
+// Chiave inserita o radio riaccesa: riconnessione e, se l'avevamo fermata noi e la radio è sul
+// Blue&Me, la musica riparte.
+static void park_eval(void)
 {
-    bt_track_t t;
-    bt_audio_get(&t);
-    int64_t now = now_ms();
-    if (!on) {
-        bool playing = !first && t.connected && t.play == BT_PLAY_PLAYING;
-        ui_printf("[emu] chiave tolta%s\n", playing ? " -> pausa" : "");
-        if (playing) {
-            bt_audio_cmd(BT_CMD_PAUSE);
-            s_paused_by_us = true;
+    bool want = s_key_on == 0 && s_radio_on == 0;
+    if (want) {
+        if (!s_parked && !s_park_at) {
+            ui_printf("[emu] chiave tolta e radio spenta: tra poco si stacca il telefono\n");
+            s_park_at = now_ms() + PARK_DELAY_MS;
+            s_resume_until = 0;
         }
-        s_park_at = now + (playing ? KEY_PARK_DELAY_MS : 0);
-        s_resume_until = 0;
-    } else if (!first) {
-        ui_printf("[emu] chiave inserita\n");
-        s_park_at = 0;
+        return;
+    }
+    s_park_at = 0;
+    if (s_parked) {
+        s_parked = false;
+        ui_printf("[emu] %s: riconnessione\n", s_key_on == 1 ? "chiave inserita" : "radio accesa");
         bt_audio_park(false);
-        s_resume_until = s_paused_by_us ? now + KEY_RESUME_MS : 0;
+        s_resume_until = s_paused_by_us ? now_ms() + RESUME_MS : 0;
         s_paused_by_us = false;
     }
 }
@@ -223,6 +225,7 @@ static void key_poll(int64_t now)
         hfp_get(&h);
         if (h.call == HFP_CALL_IDLE && !h.vr) {
             s_park_at = 0;
+            s_parked = true;
             bt_audio_park(true);
         }
     }
@@ -254,8 +257,9 @@ static void on_status(const twai_message_t *m)
     if (m->data_length_code >= 3) {
         int key = (m->data[2] & BME_STATUS_KEY) != 0;
         if (key != s_key_on) {
-            key_changed(key, s_key_on == -1);
+            ui_printf("[emu] chiave %s\n", key ? "inserita" : "tolta");
             s_key_on = key;
+            park_eval();
         }
     }
     uint8_t d[BME_STATUS_LEN] = {0x00, BME_STATUS_DEFAULT};
@@ -718,8 +722,13 @@ static void on_radio_audio(const twai_message_t *m)
             ui_printf("[emu] radio: byte 4 %02X (byte 0 %02X)\n", st, m->data[0]);
             last_state = st;
         }
-        if (st & BME_RADIO_OFF_MASK) {
+        int on = !(st & BME_RADIO_OFF_MASK);
+        if (!on) {
             bm = 0;  // radio spenta: come un'altra sorgente
+        }
+        if (on != s_radio_on) {
+            s_radio_on = on;
+            park_eval();
         }
     }
     if (bm == s_st.radio_bm) {

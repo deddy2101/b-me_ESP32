@@ -29,10 +29,12 @@ I mittenti sono 4000 body computer, 4003 quadro, 4005 radio, 4021 Blue&Me.
 I frame periodici partono solo se il bus è sveglio, cioè se c'è stato traffico negli ultimi 3 s.
 Quando l'auto si spegne il traffico si ferma e l'emulatore tace.
 
-Chiave (byte 2 bit `04` di `0E094000`): tolta la chiave la musica va in pausa e dopo 1,5 s il
-telefono viene staccato (A2DP e HFP; mai durante una chiamata o Siri) e la scheda resta non
-connettibile, così l'iPhone salva la posizione dell'auto. Rimessa la chiave: di nuovo connettibile,
-riconnessione ai telefoni salvati e play se la pausa l'avevamo messa noi e la radio è sul Blue&Me.
+Chiave (byte 2 bit `04` di `0E094000`) e radio (byte 4 bit `08` di `0A114005`): solo con la chiave
+tolta **e** la radio spenta il telefono viene staccato (dopo 1,5 s, mai durante una chiamata o Siri;
+A2DP e HFP) e la scheda resta non connettibile, così l'iPhone salva la posizione dell'auto. La pausa
+la manda lo spegnimento della radio. Con la radio accesa a chiave tolta il Bluetooth resta attivo.
+Chiave inserita o radio riaccesa: di nuovo connettibile, riconnessione ai telefoni salvati e play se
+la pausa l'avevamo messa noi e la radio è sul Blue&Me.
 
 Sequenza nel secondo, come sul Doblò: canale audio, +200 ms tempo, +250 ms watchdog ×2,
 +400 ms testo (frame a 15 ms l'uno dall'altro).
