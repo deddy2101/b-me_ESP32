@@ -39,7 +39,9 @@ typedef struct {
     float peak_ratio;  // nettezza dell'ultimo picco di correlazione
     bool dt;           // doppio parlato in corso (adattamento fermo)
     uint32_t relocks;  // volte che il ritardo è cambiato
-    uint32_t resets;   // filtro azzerato perché divergeva
+    uint32_t resets;   // filtro azzerato perché divergeva (senza copia buona)
+    uint32_t restores; // filtro riportato all'ultima copia buona
+    uint32_t clip_n;   // campioni senza adattamento per casse al fondo scala
 } aec_stats_t;
 
 aec_t *aec_create(int rate, const aec_cfg_t *cfg);  // NULL se manca la RAM

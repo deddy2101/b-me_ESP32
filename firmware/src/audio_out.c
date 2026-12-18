@@ -663,6 +663,7 @@ void audio_aec_get(audio_aec_state_t *st)
     }
     st->us_max = s_aec_us_max;
     st->us_avg = s_aec_blocks ? s_aec_us_sum / s_aec_blocks : 0;
+    st->cfg_rate_khz = s_rate / 1000;
     st->mic_clip = s_call_clip;
     st->mic_peak = s_call_mic_peak;
     st->ref_peak = s_call_ref_peak;

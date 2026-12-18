@@ -499,11 +499,13 @@ static void call_status(void)
                   ae.mic_peak, ae.ref_peak, (unsigned long)ae.mic_clip);
     }
     if (ae.active) {
-        ui_printf("[call] antieco: %s, ritardo %d campioni, eco -%.1f dB, picco %.1f, %s, relock %lu, reset %lu; "
+        ui_printf("[call] antieco: %s, ritardo %d campioni, eco -%.1f dB, picco %.1f, %s, relock %lu, reset %lu, ripristini %lu, "
+                  "fermo per saturazione %lu ms; "
                   "calcolo %lu us medi / %lu max su blocchi da %lu us\n",
                   !ae.stats.synced ? "allineamento" : ae.stats.locked ? "agganciato" : "cerca il ritardo", ae.stats.delay,
                   (double)ae.stats.erle_db, (double)ae.stats.peak_ratio, ae.stats.dt ? "parlano tutti e due" : "-",
-                  (unsigned long)ae.stats.relocks, (unsigned long)ae.stats.resets, (unsigned long)ae.us_avg,
+                  (unsigned long)ae.stats.relocks, (unsigned long)ae.stats.resets, (unsigned long)ae.stats.restores,
+                  (unsigned long)(ae.stats.clip_n / (ae.cfg_rate_khz ? ae.cfg_rate_khz : 1)), (unsigned long)ae.us_avg,
                   (unsigned long)ae.us_max, (unsigned long)ae.block_us);
     }
 }

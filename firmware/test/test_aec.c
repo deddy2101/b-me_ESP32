@@ -43,7 +43,7 @@ static void make_voice(float *out, int n, int rate, float on_s, float off_s, flo
     }
 }
 
-static int run(int rate, int echo_ms, float gain, int check_dt)
+static int run(int rate, int echo_ms, float gain, int check_dt, int loud)
 {
     const int secs = 14;
     const int n = rate * secs;
@@ -51,7 +51,7 @@ static int run(int rate, int echo_ms, float gain, int check_dt)
     int16_t *ref = calloc(n + 20 * BLK, sizeof(int16_t)), *mic = calloc(n, sizeof(int16_t));
     float *echo = calloc(n, sizeof(float));
     int clip = 0;
-    make_voice(far, n, rate, 1.6f, 0.4f, 9000, 500, 1500);
+    make_voice(far, n, rate, 1.6f, 0.4f, loud ? 20000 : 9000, 500, 1500);
     if (check_dt) {
         make_voice(near, n, rate, 1.3f, 0.7f, 4000, 300, 2200);
         for (int i = 0; i < n; i++) {
@@ -77,6 +77,7 @@ static int run(int rate, int echo_ms, float gain, int check_dt)
             int k = m - D - j;
             if (k >= 0) s += h[j] * ref[k];
         }
+        if (loud) s = 20000.0f * tanhf(s / 20000.0f);  // radio e casse che saturano piano
         echo[m] = s;
         if (fabsf(s) > 32767) clip++;
         float v = s + near[m] + 30.0f * frand();
@@ -128,9 +129,10 @@ static int run(int rate, int echo_ms, float gain, int check_dt)
     if (clip) printf("  (microfono saturato in %d campioni)\n", clip);
     float erle2 = 10 * log10f((float)(e_in2 / (e_out2 + 1)));
     printf("%5d Hz eco %3d ms x%.1f: ritardo %d (atteso ~%d), taps %d, ERLE misurato %.1f dB (stima %.1f), "
-           "in doppio parlato %.1f dB, dopo %.1f dB, relock %u reset %u\n",
-           rate, echo_ms, gain, st.delay, 9 * BLK - AEC_LEAD + D, st.taps, erle, st.erle_db, nsr, erle2, st.relocks, st.resets);
-    int ok = st.locked && erle > 20.0f && erle2 > 20.0f && (!check_dt || nsr > 8.0f);
+           "in doppio parlato %.1f dB, dopo %.1f dB, relock %u reset %u ripristini %u, fermo %u%s\n",
+           rate, echo_ms, gain, st.delay, 9 * BLK - AEC_LEAD + D, st.taps, erle, st.erle_db, nsr, erle2, st.relocks, st.resets, st.restores, st.clip_n, loud ? " (casse sature)" : "");
+    float need = loud ? 10.0f : 20.0f;  // con la saturazione un filtro lineare toglie meno
+    int ok = st.locked && erle > need && erle2 > need && (!check_dt || nsr > 8.0f) && st.resets == 0;
     aec_destroy(a);
     free(far); free(near); free(ref); free(mic); free(echo); free(h); free(out);
     return ok ? 0 : 1;
@@ -139,10 +141,11 @@ static int run(int rate, int echo_ms, float gain, int check_dt)
 int main(void)
 {
     int fail = 0;
-    fail |= run(16000, 40, 1.2f, 1);
-    fail |= run(16000, 70, 0.5f, 1);
-    fail |= run(8000, 40, 2.0f, 1);
-    fail |= run(8000, 10, 1.0f, 0);
+    fail |= run(16000, 40, 1.2f, 1, 0);
+    fail |= run(16000, 70, 0.5f, 1, 0);
+    fail |= run(8000, 40, 2.0f, 1, 0);
+    fail |= run(8000, 10, 1.0f, 0, 0);
+    fail |= run(16000, 45, 1.0f, 1, 1);
     printf(fail ? "FALLITO\n" : "ok\n");
     return fail;
 }

@@ -82,6 +82,7 @@ typedef struct {
     aec_cfg_t cfg;
     aec_stats_t stats;
     uint32_t us_max, us_avg, block_us;  // tempo di calcolo per blocco del microfono, durata del blocco
+    uint32_t cfg_rate_khz;              // frequenza della chiamata in kHz (per convertire i campioni in ms)
     uint32_t mic_clip;                  // campioni del microfono saturati in questa chiamata
     uint16_t mic_peak, ref_peak;        // picchi di microfono e casse dall'ultima lettura (0..32767)
 } audio_aec_state_t;

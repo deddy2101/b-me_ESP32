@@ -13,6 +13,9 @@
 #define EVAL_S    0.25f  // ogni quanto si guarda il picco della correlazione
 #define LOCK_RATIO 6.0f  // picco / media dei |correlazione| per fidarsi del ritardo
 #define CC_DECAY  0.85f  // la correlazione dimentica (per valutazione: ~1,5 s)
+#ifndef AEC_CLIP_LEVEL
+#define AEC_CLIP_LEVEL 30000.0f  // casse oltre questo livello: niente adattamento
+#endif
 
 struct aec {
     aec_cfg_t cfg;
@@ -40,6 +43,11 @@ struct aec {
     bool locked;
     int delay, dlo;
     float *w;
+    float *wb;         // copia dell'ultimo filtro buono (si torna qui se diverge)
+    bool has_backup;
+    float best_erle;   // ERLE della copia, cala piano così la copia si rinnova
+    int clip_hold;     // casse vicine al fondo scala nella finestra: niente adattamento
+    uint32_t restores, clip_n;
     float xpow;     // somma dei quadrati della finestra del filtro
     uint32_t xpow_n;
     float pd, pe, py, px, pn;  // potenze a breve (~20 ms): microfono, uscita, eco stimato, riferimento, rumore
@@ -67,12 +75,15 @@ static int taps_for(int rate, const aec_cfg_t *cfg)
 
 size_t aec_mem_bytes(int rate, const aec_cfg_t *cfg)
 {
-    return sizeof(aec_t) + sizeof(float) * (3 * (size_t)lags_for(rate, cfg) + (size_t)taps_for(rate, cfg));
+    return sizeof(aec_t) + sizeof(float) * (3 * (size_t)lags_for(rate, cfg) + 2 * (size_t)taps_for(rate, cfg));
 }
 
 static void reset_filter(aec_t *a)
 {
     memset(a->w, 0, sizeof(float) * a->taps);
+    a->has_backup = false;
+    a->best_erle = 0;
+    a->clip_hold = 0;
     a->en = a->ee = 0;
     a->erle_db = 0;
     a->hold = 0;
@@ -106,7 +117,8 @@ aec_t *aec_create(int rate, const aec_cfg_t *cfg)
     a->rd2 = calloc(2 * (size_t)a->lags, sizeof(float));
     a->cc = calloc((size_t)a->lags, sizeof(float));
     a->w = calloc((size_t)a->taps, sizeof(float));
-    if (!a->rd2 || !a->cc || !a->w) {
+    a->wb = calloc((size_t)a->taps, sizeof(float));
+    if (!a->rd2 || !a->cc || !a->w || !a->wb) {
         aec_destroy(a);
         return NULL;
     }
@@ -124,6 +136,7 @@ void aec_destroy(aec_t *a)
     free(a->rd2);
     free(a->cc);
     free(a->w);
+    free(a->wb);
     free(a);
 }
 
@@ -176,10 +189,22 @@ static void evaluate(aec_t *a, uint32_t f_next)
     // ERLE e divergenza
     if (a->locked && a->en > 0 && a->ee > 0) {
         a->erle_db = 10.0f * log10f(a->en / a->ee);
-        if (a->erle_db < -3.0f) {  // il filtro aggiunge eco invece di toglierlo
-            reset_filter(a);
-            fill_window(a, f_next - 1);
-            a->resets++;
+        a->best_erle -= 0.5f;  // 2 dB/s: una copia vecchia lascia il posto a una più recente
+        if (a->erle_db > 6.0f && a->erle_db >= a->best_erle) {
+            memcpy(a->wb, a->w, sizeof(float) * a->taps);
+            a->has_backup = true;
+            a->best_erle = a->erle_db;
+        } else if (a->erle_db < -3.0f || (a->has_backup && a->erle_db < a->best_erle - 12.0f)) {
+            // Il filtro aggiunge eco o ha perso molto: si torna all'ultima copia buona (o a zero)
+            if (a->has_backup) {
+                memcpy(a->w, a->wb, sizeof(float) * a->taps);
+                a->restores++;
+            } else {
+                memset(a->w, 0, sizeof(float) * a->taps);
+                a->resets++;
+            }
+            a->en = a->ee = 0;
+            a->erle_db = a->best_erle;
         }
     }
     if (a->far_n < a->eval_len * 2 || a->peak_ratio < LOCK_RATIO) {
@@ -279,6 +304,11 @@ void aec_process(aec_t *a, int16_t *mic, size_t n)
             // Finestra: x[i] = riferimento a f - dlo - i, letto direttamente dall'anello
             uint32_t j0 = f - (uint32_t)a->dlo;
             float xn = ref_at(a, j0);
+            // Casse vicine al fondo scala: radio e altoparlanti non sono più lineari, quello che
+            // si imparerebbe è sbagliato. Si aspetta che il campione esca dalla finestra.
+            if (xn >= AEC_CLIP_LEVEL || xn <= -AEC_CLIP_LEVEL) {
+                a->clip_hold = taps + a->rate / 50;
+            }
             float xo = ref_at(a, j0 - (uint32_t)taps);
             a->xpow += xn * xn - xo * xo;
             if (++a->xpow_n >= (uint32_t)taps * 16u) {  // niente deriva della somma
@@ -317,7 +347,11 @@ void aec_process(aec_t *a, int16_t *mic, size_t n)
                 a->hold = a->rate / 5;
             }
             a->dt = a->hold > 0;
-            if (a->hold > 0) {
+            if (a->clip_hold > 0) {
+                a->clip_hold--;
+                a->clip_n++;
+                if (a->hold > 0) a->hold--;
+            } else if (a->hold > 0) {
                 a->hold--;
             } else if (far) {
                 float g = a->cfg.mu * e / (a->xpow + (float)taps * 100.0f);
@@ -350,4 +384,6 @@ void aec_get_stats(const aec_t *a, aec_stats_t *st)
     st->dt = a->dt;
     st->relocks = a->relocks;
     st->resets = a->resets;
+    st->restores = a->restores;
+    st->clip_n = a->clip_n;
 }
