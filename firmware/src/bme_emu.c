@@ -183,6 +183,17 @@ static bool s_net_active = true;
 // BME_RADIO_OFF_MASK): -1 = non ancora visti
 static int s_key_on = -1;
 static int s_radio_on = -1;
+static int64_t s_radio_last_ms;  // ultimo 0A114005 ricevuto
+
+// La radio è accesa e parla sul bus. A chiave tolta il body dice "rete in spegnimento" (1A) e noi
+// taciamo, ma se la radio è accesa la rete resta comunque sveglia per lei: senza il nostro canale
+// audio direbbe "No media available". Il frame recente evita di tenere sveglia la rete noi quando
+// la radio smette di trasmettere.
+#define RADIO_ALIVE_MS 3000
+static bool radio_alive(int64_t now)
+{
+    return s_radio_on == 1 && s_radio_last_ms && now - s_radio_last_ms < RADIO_ALIVE_MS;
+}
 static bool s_paused_by_us;    // la musica l'abbiamo messa in pausa noi (radio spenta o altra sorgente)
 static bool s_parked;          // telefono staccato e scheda non connettibile
 static int64_t s_park_at;      // quando staccare il telefono (0 = niente da fare)
@@ -715,6 +726,7 @@ static void on_radio_audio(const twai_message_t *m)
         return;
     }
     int bm = (m->data[BME_RADIO_BM_BYTE] & BME_RADIO_BM_MASK) == BME_RADIO_BM_MASK;
+    s_radio_last_ms = now_ms();
     if (m->data_length_code > BME_RADIO_STATE_BYTE) {
         static int last_state = -1;
         uint8_t st = m->data[BME_RADIO_STATE_BYTE];
@@ -1087,7 +1099,13 @@ static void schedule_panel(const bt_track_t *t, bool want, int64_t at)
 
 static void periodic(int64_t now)
 {
-    if (!bus_awake() || !s_net_active) {
+    static bool radio_only;
+    bool alive = !s_net_active && radio_alive(now);
+    if (alive != radio_only) {
+        radio_only = alive;
+        if (alive) ui_printf("[emu] rete in spegnimento ma radio accesa: si continua a trasmettere\n");
+    }
+    if (!bus_awake() || !(s_net_active || alive)) {
         s_text_key[0] = 0;  // al risveglio il testo riparte subito
         return;
     }
