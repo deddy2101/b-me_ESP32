@@ -179,6 +179,33 @@ static void clear_schedule(void)
 
 // Stato della rete dall'ultimo 0E094000 (vedi BME_STATUS_ACTIVE)
 static bool s_net_active = true;
+// Chiave dall'ultimo 0E094000 (byte 2, BME_STATUS_KEY): -1 = non ancora vista
+static int s_key_on = -1;
+static bool s_paused_by_key;  // la musica l'abbiamo messa in pausa noi togliendo la chiave
+
+// Chiave tolta (o rete in spegnimento): il telefono va in pausa come quando la radio lascia la
+// nostra sorgente, invece di continuare finché la scheda non si spegne. Alla chiave di nuovo
+// inserita riparte solo se l'avevamo fermata noi e la radio è ancora sul Blue&Me.
+static void key_changed(bool on)
+{
+    bt_track_t t;
+    bt_audio_get(&t);
+    if (!on) {
+        bool playing = t.connected && t.play == BT_PLAY_PLAYING;
+        ui_printf("[emu] chiave tolta%s\n", playing ? " -> pausa" : "");
+        if (playing) {
+            bt_audio_cmd(BT_CMD_PAUSE);
+            s_paused_by_key = true;
+        }
+    } else {
+        bool resume = s_paused_by_key && t.connected && s_st.radio_bm == 1;
+        ui_printf("[emu] chiave inserita%s\n", resume ? " -> play" : "");
+        if (resume) {
+            bt_audio_cmd(BT_CMD_PLAY);
+        }
+        s_paused_by_key = false;
+    }
+}
 
 static void on_status(const twai_message_t *m)
 {
@@ -189,6 +216,15 @@ static void on_status(const twai_message_t *m)
             ui_printf("[emu] rete %s (stato body %02X)\n", active ? "attiva" : "in spegnimento: si tace", m->data[1]);
         }
         s_net_active = active;
+    }
+    if (m->data_length_code >= 3) {
+        int key = (m->data[2] & BME_STATUS_KEY) != 0;
+        if (key != s_key_on) {
+            if (s_key_on != -1) {
+                key_changed(key);  // al primo frame non si sa da dove si viene: niente comandi
+            }
+            s_key_on = key;
+        }
     }
     uint8_t d[BME_STATUS_LEN] = {0x00, BME_STATUS_DEFAULT};
     if (m->data_length_code >= 2) {
