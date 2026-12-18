@@ -143,7 +143,8 @@
 #define BME_RADIO_BM_BYTE     0
 #define BME_RADIO_BM_MASK     0xA0
 // Byte 4: 02 a radio accesa, 0A da quando si toglie la chiave (la radio si spegne), 00 col nostro
-// canale bloccato (chiamata). IPOTESI da confermare con uno sniff: bit 0x08 = radio spenta, anche
+// canale bloccato (Doblò) o 0A con byte 0 A4 in chiamata sulla Panda (2026-12-18, quindi in chiamata
+// non vale). IPOTESI da confermare con uno sniff: bit 0x08 = radio spenta, anche
 // dal tasto. Con il bit acceso la sorgente conta come "non Blue&Me" (pausa).
 #define BME_RADIO_STATE_BYTE  4
 #define BME_RADIO_OFF_MASK    0x08

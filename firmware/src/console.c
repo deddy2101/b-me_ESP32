@@ -489,9 +489,11 @@ static void call_status(void)
               es.on ? "acceso" : "spento", es.att_db, es.att_aec_db, es.hang_ms, es.thr, es.dt, (unsigned long)act);
     audio_aec_state_t ae;
     audio_aec_get(&ae);
-    ui_printf("[call] antieco %s%s: filtro %d ms, ritardo cercato fino a %d ms, mu %.2f, soglia %d\n",
+    ui_printf("[call] antieco %s%s: filtro %d ms, ritardo cercato fino a %d ms, mu %.2f, soglia %d; "
+              "heap libero %lu (minimo %lu)\n",
               ae.on ? "acceso" : "spento", ae.nomem ? " (RAM insufficiente in questa chiamata)" : "", ae.cfg.taps_ms,
-              ae.cfg.max_delay_ms, (double)ae.cfg.mu, ae.cfg.far_thr);
+              ae.cfg.max_delay_ms, (double)ae.cfg.mu, ae.cfg.far_thr, (unsigned long)esp_get_free_heap_size(),
+              (unsigned long)esp_get_minimum_free_heap_size());
     if (ae.active) {
         ui_printf("[call] antieco: %s, ritardo %d campioni, eco -%.1f dB, picco %.1f, %s, relock %lu, reset %lu; "
                   "calcolo %lu us medi / %lu max su blocchi da %lu us\n",

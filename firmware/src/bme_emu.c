@@ -726,7 +726,11 @@ static void on_radio_audio(const twai_message_t *m)
         if (!on) {
             bm = 0;  // radio spenta: come un'altra sorgente
         }
-        if (on != s_radio_on) {
+        // In chiamata la radio passa il nostro canale e mette anche lei il bit (0A con byte 0 A4,
+        // prova del 2026-12-18): lo stato acceso/spento vale solo fuori dalle chiamate
+        hfp_state_t h;
+        hfp_get(&h);
+        if (on != s_radio_on && h.call == HFP_CALL_IDLE && !h.vr) {
             s_radio_on = on;
             park_eval();
         }

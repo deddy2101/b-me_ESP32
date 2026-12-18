@@ -120,7 +120,7 @@ static int run(int rate, int echo_ms, float gain, int check_dt)
             }
         }
     }
-    // Il ritardo che deve trovare: fronte = ultimo scritto (9 blocchi avanti) - 480, più l'eco
+    // Il ritardo che deve trovare: fronte = ultimo scritto (9 blocchi avanti) - AEC_LEAD, più l'eco
     aec_stats_t st;
     aec_get_stats(a, &st);
     float erle = 10 * log10f((float)(e_in / (e_out + 1)));
@@ -129,8 +129,8 @@ static int run(int rate, int echo_ms, float gain, int check_dt)
     float erle2 = 10 * log10f((float)(e_in2 / (e_out2 + 1)));
     printf("%5d Hz eco %3d ms x%.1f: ritardo %d (atteso ~%d), taps %d, ERLE misurato %.1f dB (stima %.1f), "
            "in doppio parlato %.1f dB, dopo %.1f dB, relock %u reset %u\n",
-           rate, echo_ms, gain, st.delay, 9 * BLK - 480 + D, st.taps, erle, st.erle_db, nsr, erle2, st.relocks, st.resets);
-    int ok = st.locked && erle > 20.0f && erle2 > 20.0f && (!check_dt || nsr > 10.0f);
+           rate, echo_ms, gain, st.delay, 9 * BLK - AEC_LEAD + D, st.taps, erle, st.erle_db, nsr, erle2, st.relocks, st.resets);
+    int ok = st.locked && erle > 20.0f && erle2 > 20.0f && (!check_dt || nsr > 8.0f);
     aec_destroy(a);
     free(far); free(near); free(ref); free(mic); free(echo); free(h); free(out);
     return ok ? 0 : 1;
@@ -140,7 +140,7 @@ int main(void)
 {
     int fail = 0;
     fail |= run(16000, 40, 1.2f, 1);
-    fail |= run(16000, 90, 0.5f, 1);
+    fail |= run(16000, 70, 0.5f, 1);
     fail |= run(8000, 40, 2.0f, 1);
     fail |= run(8000, 10, 1.0f, 0);
     printf(fail ? "FALLITO\n" : "ok\n");

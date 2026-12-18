@@ -22,10 +22,13 @@ typedef struct {
     int far_thr;       // livello medio del riferimento (0..32767) oltre il quale "parla il telefono"
 } aec_cfg_t;
 
-#define AEC_CFG_DEFAULT {.taps_ms = 24, .max_delay_ms = 120, .mu = 0.3f, .far_thr = 120}
+#define AEC_CFG_DEFAULT {.taps_ms = 16, .max_delay_ms = 80, .mu = 0.3f, .far_thr = 120}
 
-// Campioni tra il fronte di scrittura e l'uscita reale: coda DMA (8 x 240) più margine
-#define AEC_QUEUE_FRAMES 2400
+// Il task di uscita sta sempre 7-8 blocchi DMA da 240 campioni avanti rispetto a quello che suona:
+// il fronte usato sta AEC_LEAD indietro rispetto all'ultimo scritto, così il ritardo da cercare è
+// solo quello di casse e radio più la variazione della coda (AEC_LAG_SLACK).
+#define AEC_LEAD      1600
+#define AEC_LAG_SLACK 560
 
 typedef struct {
     bool synced;       // riferimento e microfono allineati (indici)

@@ -7,10 +7,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define RING      8192u  // riferimento: potenza di 2, copre coda DMA + ritardo + filtro
+#define RING      4096u  // riferimento: potenza di 2, copre AEC_LEAD + ritardo + filtro
 #define RING_MASK (RING - 1u)
 #define DEC       4      // decimazione della correlazione
-#define MARGIN    480    // il fronte usato sta questo indietro rispetto all'ultimo scritto
 #define EVAL_S    0.25f  // ogni quanto si guarda il picco della correlazione
 #define LOCK_RATIO 6.0f  // picco / media dei |correlazione| per fidarsi del ritardo
 #define CC_DECAY  0.85f  // la correlazione dimentica (per valutazione: ~1,5 s)
@@ -40,9 +39,8 @@ struct aec {
     // NLMS
     bool locked;
     int delay, dlo;
-    float *w, *xh;  // xh: 2 * taps, finestra contigua da xp (xh[xp] = il più recente)
-    int xp;
-    float xpow;
+    float *w;
+    float xpow;     // somma dei quadrati della finestra del filtro
     uint32_t xpow_n;
     float pd, pe, py, px, pn;  // potenze a breve (~20 ms): microfono, uscita, eco stimato, riferimento, rumore
     float a_fast;
@@ -57,7 +55,7 @@ struct aec {
 
 static int lags_for(int rate, const aec_cfg_t *cfg)
 {
-    int l = AEC_QUEUE_FRAMES + MARGIN + cfg->max_delay_ms * rate / 1000;
+    int l = AEC_LAG_SLACK + cfg->max_delay_ms * rate / 1000;
     return (l + DEC - 1) / DEC;
 }
 
@@ -69,7 +67,7 @@ static int taps_for(int rate, const aec_cfg_t *cfg)
 
 size_t aec_mem_bytes(int rate, const aec_cfg_t *cfg)
 {
-    return sizeof(aec_t) + sizeof(float) * (3 * (size_t)lags_for(rate, cfg) + 3 * (size_t)taps_for(rate, cfg));
+    return sizeof(aec_t) + sizeof(float) * (3 * (size_t)lags_for(rate, cfg) + (size_t)taps_for(rate, cfg));
 }
 
 static void reset_filter(aec_t *a)
@@ -108,8 +106,7 @@ aec_t *aec_create(int rate, const aec_cfg_t *cfg)
     a->rd2 = calloc(2 * (size_t)a->lags, sizeof(float));
     a->cc = calloc((size_t)a->lags, sizeof(float));
     a->w = calloc((size_t)a->taps, sizeof(float));
-    a->xh = calloc(2 * (size_t)a->taps, sizeof(float));
-    if (!a->rd2 || !a->cc || !a->w || !a->xh) {
+    if (!a->rd2 || !a->cc || !a->w) {
         aec_destroy(a);
         return NULL;
     }
@@ -127,7 +124,6 @@ void aec_destroy(aec_t *a)
     free(a->rd2);
     free(a->cc);
     free(a->w);
-    free(a->xh);
     free(a);
 }
 
@@ -151,14 +147,12 @@ static inline float ref_at(const aec_t *a, uint32_t idx)
     return (float)a->ring[idx & RING_MASK];
 }
 
-// Riempie la finestra del filtro con i campioni che precedono il fronte f
+// Potenza della finestra del filtro per il fronte f (campioni f-dlo, f-dlo-1, ...)
 static void fill_window(aec_t *a, uint32_t f)
 {
-    a->xp = 0;
     a->xpow = 0;
     for (int i = 0; i < a->taps; i++) {
         float v = ref_at(a, f - (uint32_t)a->dlo - (uint32_t)i);
-        a->xh[i] = a->xh[i + a->taps] = v;
         a->xpow += v * v;
     }
     a->xpow_n = 0;
@@ -220,11 +214,11 @@ void aec_process(aec_t *a, int16_t *mic, size_t n)
     }
     uint32_t wr = a->ref_wr;
     if (!a->synced) {
-        if (wr < (uint32_t)(AEC_QUEUE_FRAMES + MARGIN)) {
+        if (wr < (uint32_t)(2 * AEC_LEAD)) {
             a->mic_n += (uint32_t)n;
             return;  // il riferimento non c'è ancora
         }
-        a->base = wr - a->mic_n - MARGIN;
+        a->base = wr - a->mic_n - AEC_LEAD;
         a->synced = true;
         a->locked = false;
         reset_search(a);
@@ -236,7 +230,7 @@ void aec_process(aec_t *a, int16_t *mic, size_t n)
     // Il fronte deve restare tra l'ultimo scritto e quanto l'anello ricorda ancora
     uint32_t f0 = a->mic_n + a->base;
     int32_t ahead = (int32_t)(wr - f0);
-    int32_t need = a->lags * DEC + a->taps + 2 * MARGIN;
+    int32_t need = a->lags * DEC + a->taps + 256;
     if (ahead < (int32_t)n || ahead > (int32_t)RING - need) {
         a->synced = false;  // buco nel flusso: si riallinea al prossimo blocco
         a->mic_n += (uint32_t)n;
@@ -280,22 +274,25 @@ void aec_process(aec_t *a, int16_t *mic, size_t n)
         float out = d;
         if (a->locked) {
             // --- NLMS ---
-            float xn = ref_at(a, f - (uint32_t)a->dlo);
-            int xp = a->xp = (a->xp == 0 ? taps : a->xp) - 1;
-            float xo = a->xh[xp];
-            a->xh[xp] = a->xh[xp + taps] = xn;
+            // Finestra: x[i] = riferimento a f - dlo - i, letto direttamente dall'anello
+            uint32_t j0 = f - (uint32_t)a->dlo;
+            float xn = ref_at(a, j0);
+            float xo = ref_at(a, j0 - (uint32_t)taps);
             a->xpow += xn * xn - xo * xo;
             if (++a->xpow_n >= (uint32_t)taps * 16u) {  // niente deriva della somma
-                a->xpow_n = 0;
-                float s = 0;
-                for (int i = 0; i < taps; i++) s += a->xh[xp + i] * a->xh[xp + i];
-                a->xpow = s;
+                fill_window(a, f);
             }
-            const float *x = &a->xh[xp];
+            // L'anello va all'indietro da j0: al più un salto da 0 a RING-1
+            const int16_t *ring = a->ring;
+            int s0 = (int)(j0 & RING_MASK);
+            int n1 = s0 + 1 < taps ? s0 + 1 : taps;  // campioni prima del salto
             float *w = a->w;
             float y = 0;
-            for (int i = 0; i < taps; i++) {
-                y += w[i] * x[i];
+            for (int i = 0; i < n1; i++) {
+                y += w[i] * (float)ring[s0 - i];
+            }
+            for (int i = n1; i < taps; i++) {
+                y += w[i] * (float)ring[s0 - i + (int)RING];
             }
             if (!isfinite(y)) {
                 reset_filter(a);
@@ -322,8 +319,11 @@ void aec_process(aec_t *a, int16_t *mic, size_t n)
                 a->hold--;
             } else if (far) {
                 float g = a->cfg.mu * e / (a->xpow + (float)taps * 100.0f);
-                for (int i = 0; i < taps; i++) {
-                    w[i] += g * x[i];
+                for (int i = 0; i < n1; i++) {
+                    w[i] += g * (float)ring[s0 - i];
+                }
+                for (int i = n1; i < taps; i++) {
+                    w[i] += g * (float)ring[s0 - i + (int)RING];
                 }
                 a->en += (a->pd - a->en) * 0.002f;
                 a->ee += (a->pe - a->ee) * 0.002f;
