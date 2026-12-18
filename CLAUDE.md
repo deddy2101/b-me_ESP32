@@ -76,3 +76,7 @@ Il quadro tiene fisso il nostro testo e blocca trip/menu: mandarlo solo quando c
   da solo a ogni chiamata (correlazione decimata). Dopo, in `hfp.c`, il soppressore del residuo.
 - Il microfono non deve saturare: con il segnale tagliato l'antieco rende poco (`call mic`).
 - Regolazioni da console: `call aec ...`, `call es ...`; stato con `call` (ERLE, ritardo, tempo di calcolo).
+- Prova in auto 2026-12-18 (mSBC 16 kHz): heap libero in chiamata ~30 KB senza antieco (quello da
+  35 KB non partiva, ora ~15 KB, minimo 15 KB liberi); ritardo trovato ~750-930 campioni dal fronte,
+  eco -10/-20 dB, calcolo 2-5 ms su blocchi da 15 ms; microfono a +20 dB senza saturare (picco ~5500).
+  Con le casse a fondo scala (volume 15/15) il filtro può divergere e ripartire (reset).
