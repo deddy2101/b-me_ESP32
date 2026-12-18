@@ -29,6 +29,11 @@ I mittenti sono 4000 body computer, 4003 quadro, 4005 radio, 4021 Blue&Me.
 I frame periodici partono solo se il bus è sveglio, cioè se c'è stato traffico negli ultimi 3 s.
 Quando l'auto si spegne il traffico si ferma e l'emulatore tace.
 
+Chiave (byte 2 bit `04` di `0E094000`): tolta la chiave la musica va in pausa e dopo 1,5 s il
+telefono viene staccato (A2DP e HFP; mai durante una chiamata o Siri) e la scheda resta non
+connettibile, così l'iPhone salva la posizione dell'auto. Rimessa la chiave: di nuovo connettibile,
+riconnessione ai telefoni salvati e play se la pausa l'avevamo messa noi e la radio è sul Blue&Me.
+
 Sequenza nel secondo, come sul Doblò: canale audio, +200 ms tempo, +250 ms watchdog ×2,
 +400 ms testo (frame a 15 ms l'uno dall'altro).
 
@@ -125,7 +130,7 @@ l'allineamento ("errore TCM") l'emulatore risponde alla diagnosi su `18DA61F1` �
 
 | ID | Cosa |
 |---|---|
-| `0A114005` | byte 0 = sorgente: bit `0xA0` accesi = la nostra (`F8`, `B8`, `E4`, `E0`), spenti sulle altre (`58` FM, `44`); byte 1-2 = frequenza FM (`0376` = 88,6 MHz). Sul Doblò era `06314005` byte 4 |
+| `0A114005` | byte 0 = sorgente: bit `0xA0` accesi = la nostra (`F8`, `B8`, `E4`, `E0`), spenti sulle altre (`58` FM, `44`); byte 1-2 = frequenza FM (`0376` = 88,6 MHz); byte 4 = `02` radio accesa, `0A` dopo la chiave tolta, `00` col nostro canale bloccato (ipotesi da confermare: bit `08` = radio spenta, anche dal tasto; l'emulatore la tratta come un'altra sorgente e stampa ogni cambio del byte). Sul Doblò era `06314005` byte 4 |
 | `06314005` | tasti, accesi finché premuti: byte 0 bit `01` = su, bit `08` = MEDIA; byte 1 `80` = giù, `40` = sinistra, `20` = destra. I tasti 1–6 non vanno sul CAN |
 | `0A194005` | testo della radio per il quadro (stazione, "MP"), che il quadro **non mostra più** dopo la nuova configurazione |
 

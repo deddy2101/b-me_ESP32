@@ -181,7 +181,7 @@ static void clear_schedule(void)
 static bool s_net_active = true;
 // Chiave dall'ultimo 0E094000 (byte 2, BME_STATUS_KEY): -1 = non ancora vista
 static int s_key_on = -1;
-static bool s_paused_by_key;   // la musica l'abbiamo messa in pausa noi togliendo la chiave
+static bool s_paused_by_us;    // la musica l'abbiamo messa in pausa noi (chiave, radio spenta o altra sorgente)
 static int64_t s_park_at;      // quando staccare il telefono (0 = niente da fare)
 static int64_t s_resume_until; // alla chiave: play appena il telefono è di nuovo collegato, fino a qui
 
@@ -202,7 +202,7 @@ static void key_changed(bool on, bool first)
         ui_printf("[emu] chiave tolta%s\n", playing ? " -> pausa" : "");
         if (playing) {
             bt_audio_cmd(BT_CMD_PAUSE);
-            s_paused_by_key = true;
+            s_paused_by_us = true;
         }
         s_park_at = now + (playing ? KEY_PARK_DELAY_MS : 0);
         s_resume_until = 0;
@@ -210,8 +210,8 @@ static void key_changed(bool on, bool first)
         ui_printf("[emu] chiave inserita\n");
         s_park_at = 0;
         bt_audio_park(false);
-        s_resume_until = s_paused_by_key ? now + KEY_RESUME_MS : 0;
-        s_paused_by_key = false;
+        s_resume_until = s_paused_by_us ? now + KEY_RESUME_MS : 0;
+        s_paused_by_us = false;
     }
 }
 
@@ -711,6 +711,17 @@ static void on_radio_audio(const twai_message_t *m)
         return;
     }
     int bm = (m->data[BME_RADIO_BM_BYTE] & BME_RADIO_BM_MASK) == BME_RADIO_BM_MASK;
+    if (m->data_length_code > BME_RADIO_STATE_BYTE) {
+        static int last_state = -1;
+        uint8_t st = m->data[BME_RADIO_STATE_BYTE];
+        if (st != last_state) {  // per verificare l'ipotesi della radio spenta (vedi bme_ids.h)
+            ui_printf("[emu] radio: byte 4 %02X (byte 0 %02X)\n", st, m->data[0]);
+            last_state = st;
+        }
+        if (st & BME_RADIO_OFF_MASK) {
+            bm = 0;  // radio spenta: come un'altra sorgente
+        }
+    }
     if (bm == s_st.radio_bm) {
         return;
     }
@@ -721,6 +732,9 @@ static void on_radio_audio(const twai_message_t *m)
     ui_printf("[emu] radio: sorgente %s%s\n", bm ? "Blue&Me" : "altra",
               t.connected ? (bm ? " -> play" : " -> pausa") : "");
     if (t.connected) {
+        if (!bm && t.play == BT_PLAY_PLAYING) {
+            s_paused_by_us = true;  // alla chiave inserita si riprende anche se l'ha fermata la radio
+        }
         bt_audio_cmd(bm ? BT_CMD_PLAY : BT_CMD_PAUSE);
     }
 }

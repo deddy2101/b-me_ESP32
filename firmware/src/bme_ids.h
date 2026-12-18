@@ -142,6 +142,11 @@
 // (0376 = 88,6 MHz). Sul Doblò era 06314005 byte 4 bit 0x10. Vale se (byte & MASK) == MASK.
 #define BME_RADIO_BM_BYTE     0
 #define BME_RADIO_BM_MASK     0xA0
+// Byte 4: 02 a radio accesa, 0A da quando si toglie la chiave (la radio si spegne), 00 col nostro
+// canale bloccato (chiamata). IPOTESI da confermare con uno sniff: bit 0x08 = radio spenta, anche
+// dal tasto. Con il bit acceso la sorgente conta come "non Blue&Me" (pausa).
+#define BME_RADIO_STATE_BYTE  4
+#define BME_RADIO_OFF_MASK    0x08
 
 // ---------------------------------------------------------------- tempo del brano (0809)
 // Byte 0-1: minuti e secondi scritti in decimale (12:34 -> 12 34), poi 48 78 00 00 00 00
