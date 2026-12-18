@@ -124,6 +124,7 @@ static void cmd_help(void)
         "#  call dial <numero> | call redial | call siri on|off\n"
         "#  call audio car|phone   audio della chiamata sull'auto o sul telefono\n"
         "#  call mic <boost> <pga> | call vol <0-15>   microfono in chiamata / volume verso il telefono\n"
+        "#  call es on|off | call es <att dB> [hang ms] [soglia] [dt]   antieco: mic attenuato mentre parla chi chiama\n"
         "#  audio                  buffer, picchi, tono\n"
         "#  audio tone <Hz> [dBFS] [l|r|lr] | audio tone off   tono di prova al posto della musica\n"
         "#  audio mute on|off      silenzio verso il DAC\n"
@@ -479,6 +480,11 @@ static void call_status(void)
     ui_printf("[call] microfono boost %d pga %d dB; ricevuti %lu byte, mandati %lu, mic vuoto %lu, scartati %lu\n",
               h.mic_boost, h.mic_pga, (unsigned long)h.rx_bytes, (unsigned long)h.tx_bytes, (unsigned long)h.mic_short,
               (unsigned long)h.mic_drop);
+    hfp_es_t es;
+    uint32_t act;
+    hfp_es_get(&es, &act);
+    ui_printf("[call] antieco %s: -%d dB, hang %d ms, soglia %d, doppio parlato %d; pacchetti attenuati %lu\n",
+              es.on ? "acceso" : "spento", es.att_db, es.hang_ms, es.thr, es.dt, (unsigned long)act);
 }
 
 static void cmd_call(int argc, char **argv)
@@ -497,9 +503,27 @@ static void cmd_call(int argc, char **argv)
     else if (!strcmp(a, "audio") && argc >= 3) err = hfp_audio(!strcmp(argv[2], "car") || on_arg(argv[2]));
     else if (!strcmp(a, "mic") && argc >= 4) hfp_set_mic_gain(atoi(argv[2]), atoi(argv[3]));
     else if (!strcmp(a, "vol") && argc >= 3) err = hfp_set_volume(atoi(argv[2]));
+    else if (!strcmp(a, "es") && argc >= 3) {
+        hfp_es_t es;
+        hfp_es_get(&es, NULL);
+        if (!strcmp(argv[2], "off")) {
+            es.on = false;
+        } else {
+            es.on = true;
+            if (strcmp(argv[2], "on")) {
+                es.att_db = atoi(argv[2]);
+                if (argc >= 4) es.hang_ms = atoi(argv[3]);
+                if (argc >= 5) es.thr = atoi(argv[4]);
+                if (argc >= 6) es.dt = atoi(argv[5]);
+            }
+        }
+        hfp_es_set(&es);
+        call_status();
+        return;
+    }
     else {
         ui_printf("# call | call answer|hangup|redial | call dial <n> | call siri on|off | call audio car|phone | "
-                  "call mic <boost> <pga> | call vol <0-15>\n");
+                  "call mic <boost> <pga> | call vol <0-15> | call es on|off | call es <att dB> [hang ms] [soglia] [dt]\n");
         return;
     }
     if (err != ESP_OK) {

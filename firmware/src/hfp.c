@@ -4,6 +4,7 @@
 // dello stack: vanno e vengono dalle code di audio_out senza bloccare.
 #include "hfp.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "audio_out.h"
@@ -11,6 +12,7 @@
 #include "esp_check.h"
 #include "esp_hf_client_api.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "pbap.h"
 #include "freertos/FreeRTOS.h"
 #include "ui.h"
@@ -51,10 +53,90 @@ static const char *call_name(uint8_t c)
     }
 }
 
+// ---------------------------------------------------------------- soppressione dell'eco
+// La voce di chi chiama esce dalle casse e rientra nel microfono: senza niente la sente tornare.
+// Half-duplex semplice: mentre arriva voce dal telefono (e per hang_ms dopo, il tempo che il
+// suono fa casse -> abitacolo -> microfono) il microfono viene attenuato di att_db. Se chi guida
+// parla più forte dell'eco prevista (livello del telefono * dt), il microfono resta aperto.
+// Il guadagno cambia per rampe, in fretta in giù e piano in su, per non fare click.
+
+static hfp_es_t s_es = {.on = true, .att_db = 30, .hang_ms = 250, .thr = 300, .dt = 0};
+static volatile int32_t s_far_level;    // media del modulo dell'ultimo pacchetto ricevuto
+static volatile int64_t s_far_until_ms; // fino a qui il microfono resta attenuato
+static int32_t s_es_gain = 32768;       // guadagno attuale del microfono, Q15
+static uint32_t s_es_active_pkts;       // pacchetti del microfono attenuati (statistica)
+
+static int32_t mean_abs(const int16_t *x, uint32_t n)
+{
+    int64_t sum = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        sum += abs(x[i]);
+    }
+    return n ? (int32_t)(sum / n) : 0;
+}
+
+static int32_t db_to_q15(int att_db)  // -att_db dB in Q15
+{
+    int32_t g = 32768;
+    for (int i = 0; i < att_db / 6; i++) {
+        g >>= 1;  // -6 dB per passo: basta e non serve la virgola mobile nel contesto dello stack
+    }
+    return g;
+}
+
+static void es_far(const int16_t *x, uint32_t n)
+{
+    int32_t lvl = mean_abs(x, n);
+    s_far_level = lvl;
+    if (s_es.on && lvl >= s_es.thr) {
+        s_far_until_ms = esp_timer_get_time() / 1000 + s_es.hang_ms;
+    }
+}
+
+static void es_near(int16_t *x, uint32_t n)
+{
+    int32_t target = 32768;
+    if (s_es.on && esp_timer_get_time() / 1000 < s_far_until_ms) {
+        bool talk = s_es.dt > 0 && mean_abs(x, n) > s_far_level * s_es.dt;  // parla anche chi guida
+        if (!talk) {
+            target = db_to_q15(s_es.att_db);
+            s_es_active_pkts++;
+        }
+    }
+    int32_t g = s_es_gain;
+    int32_t down = 32768 / 40, up = 32768 / 800;  // ~5 ms in giù, ~100 ms in su (a 8 kHz)
+    for (uint32_t i = 0; i < n; i++) {
+        if (g > target) {
+            g = g - down < target ? target : g - down;
+        } else if (g < target) {
+            g = g + up > target ? target : g + up;
+        }
+        x[i] = (int16_t)((x[i] * g) >> 15);
+    }
+    s_es_gain = g;
+}
+
+void hfp_es_get(hfp_es_t *out, uint32_t *active_pkts)
+{
+    *out = s_es;
+    if (active_pkts) {
+        *active_pkts = s_es_active_pkts;
+    }
+}
+
+void hfp_es_set(const hfp_es_t *es)
+{
+    s_es = *es;
+    if (!s_es.on) {
+        s_far_until_ms = 0;
+    }
+}
+
 // ---------------------------------------------------------------- audio
 
 static void incoming_cb(const uint8_t *buf, uint32_t len)
 {
+    es_far((const int16_t *)buf, len / 2);
     // PCM 16 bit mono -> stereo verso l'I2S
     static int16_t stereo[2 * 128];
     const int16_t *in = (const int16_t *)buf;
@@ -76,6 +158,7 @@ static void incoming_cb(const uint8_t *buf, uint32_t len)
 static uint32_t outgoing_cb(uint8_t *buf, uint32_t len)
 {
     audio_call_mic_read((int16_t *)buf, len / 2);
+    es_near((int16_t *)buf, len / 2);
     s.st.tx_bytes += len;
     return len;
 }
@@ -96,6 +179,9 @@ static void audio_start(uint32_t rate)
         wm8960_set_mic(true, s.st.mic_boost, s.st.mic_pga);
     }
     audio_call_mode(true);
+    s_es_gain = 32768;
+    s_far_until_ms = 0;
+    s_es_active_pkts = 0;
     s_audio_on = true;
 }
 

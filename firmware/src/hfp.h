@@ -60,5 +60,15 @@ esp_err_t hfp_voice(bool on);        // Siri / assistente vocale
 esp_err_t hfp_audio(bool on);        // porta l'audio della chiamata sull'auto (on) o sul telefono (off)
 // Guadagno del microfono in chiamata (stessi valori di "codec mic"); se c'è una chiamata si applica subito
 void hfp_set_mic_gain(int boost_db, int pga_db);
+// Soppressione dell'eco (vedi hfp.c): microfono attenuato mentre parla chi chiama
+typedef struct {
+    bool on;
+    int att_db;    // attenuazione del microfono, a passi di 6 dB
+    int hang_ms;   // quanto resta attenuato dopo l'ultima voce dal telefono
+    int thr;       // livello (media del modulo, 0..32767) oltre il quale il telefono "parla"
+    int dt;        // doppio parlato: mic > telefono * dt lascia aperto; 0 = mai
+} hfp_es_t;
+void hfp_es_get(hfp_es_t *out, uint32_t *active_pkts);
+void hfp_es_set(const hfp_es_t *es);
 // Volume dell'altoparlante 0..15 notificato al telefono (+VGS)
 esp_err_t hfp_set_volume(int vol);
