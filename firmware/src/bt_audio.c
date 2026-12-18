@@ -50,6 +50,8 @@ static struct {
     bool pair_manual;
     bool pin_off;        // senza codice (Just Works): niente confronto numerico
     int64_t pair_until_ms;  // il codice resta sul quadro fino a qui
+    bool parked;         // chiave tolta: telefono staccato e non connettibile (vedi bt_audio_park)
+    bool reconnecting;   // reconnect_task in corso
 } s;
 
 static SemaphoreHandle_t s_lock;
@@ -300,7 +302,11 @@ static void apply_scan_mode(void)
         }
         last = disc;
     }
-    esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, disc ? ESP_BT_GENERAL_DISCOVERABLE : ESP_BT_NON_DISCOVERABLE);
+    // Parcheggiata: non connettibile, così il telefono non si ricollega da solo e salva la
+    // posizione dell'auto (salvo un accoppiamento chiesto apposta)
+    bool conn = disc || !s.parked;
+    esp_bt_gap_set_scan_mode(conn ? ESP_BT_CONNECTABLE : ESP_BT_NON_CONNECTABLE,
+                             disc ? ESP_BT_GENERAL_DISCOVERABLE : ESP_BT_NON_DISCOVERABLE);
 }
 
 static void pair_start(const uint8_t bda[6], uint32_t pin, bool wait)
@@ -410,13 +416,13 @@ static void reset_track(void)
     s.t.pos_ms = BT_POS_UNKNOWN;
 }
 
-// All'accensione: i telefoni salvati, dal più recente, finché uno risponde
+// All'accensione e alla chiave inserita: i telefoni salvati, dal più recente, finché uno risponde
 static void reconnect_task(void *arg)
 {
-    vTaskDelay(pdMS_TO_TICKS(RECONNECT_DELAY_MS));
+    vTaskDelay(pdMS_TO_TICKS((uint32_t)(uintptr_t)arg));
     uint8_t list[LRU_MAX][6];
     int n = lru_load(list);
-    for (int i = 0; i < n && i < BT_MAX_PHONES && !s.t.connected; i++) {
+    for (int i = 0; i < n && i < BT_MAX_PHONES && !s.t.connected && !s.parked; i++) {
         ui_printf("[bt] riconnessione a %02X:%02X:%02X:%02X:%02X:%02X (%d/%d)\n", list[i][0], list[i][1],
                   list[i][2], list[i][3], list[i][4], list[i][5], i + 1, n);
         if (esp_a2d_sink_connect(list[i]) != ESP_OK) {
@@ -426,7 +432,22 @@ static void reconnect_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(500));
         }
     }
+    s.reconnecting = false;
     vTaskDelete(NULL);
+}
+
+static void reconnect_start(uint32_t delay_ms)
+{
+    LOCK();
+    bool go = !s.reconnecting && !s.t.connected && !s.parked;
+    if (go) {
+        s.reconnecting = true;
+    }
+    UNLOCK();
+    if (go && xTaskCreatePinnedToCore(reconnect_task, "bt_reconn", 3072, (void *)(uintptr_t)delay_ms, 4, NULL, 0) !=
+                  pdPASS) {
+        s.reconnecting = false;
+    }
 }
 
 static void a2d_work(uint16_t event, void *param)
@@ -435,7 +456,7 @@ static void a2d_work(uint16_t event, void *param)
     switch (event) {
     case ESP_A2D_PROF_STATE_EVT:
         if (p->a2d_prof_stat.init_state == ESP_A2D_INIT_SUCCESS) {
-            xTaskCreatePinnedToCore(reconnect_task, "bt_reconn", 3072, NULL, 4, NULL, 0);
+            reconnect_start(RECONNECT_DELAY_MS);
         }
         break;
 
@@ -882,6 +903,25 @@ esp_err_t bt_audio_disconnect(void)
     UNLOCK();
     hfp_disconnect();
     return err;
+}
+
+void bt_audio_park(bool on)
+{
+    LOCK();
+    bool changed = s.parked != on;
+    s.parked = on;
+    apply_scan_mode();
+    UNLOCK();
+    if (!changed) {
+        return;
+    }
+    if (on) {
+        ui_printf("[bt] chiave tolta: telefono staccato, non connettibile fino alla chiave\n");
+        bt_audio_disconnect();
+    } else {
+        ui_printf("[bt] chiave inserita: riconnessione\n");
+        reconnect_start(0);
+    }
 }
 
 esp_err_t bt_audio_connect_last(void)

@@ -181,29 +181,63 @@ static void clear_schedule(void)
 static bool s_net_active = true;
 // Chiave dall'ultimo 0E094000 (byte 2, BME_STATUS_KEY): -1 = non ancora vista
 static int s_key_on = -1;
-static bool s_paused_by_key;  // la musica l'abbiamo messa in pausa noi togliendo la chiave
+static bool s_paused_by_key;   // la musica l'abbiamo messa in pausa noi togliendo la chiave
+static int64_t s_park_at;      // quando staccare il telefono (0 = niente da fare)
+static int64_t s_resume_until; // alla chiave: play appena il telefono è di nuovo collegato, fino a qui
 
-// Chiave tolta (o rete in spegnimento): il telefono va in pausa come quando la radio lascia la
-// nostra sorgente, invece di continuare finché la scheda non si spegne. Alla chiave di nuovo
-// inserita riparte solo se l'avevamo fermata noi e la radio è ancora sul Blue&Me.
-static void key_changed(bool on)
+#define KEY_PARK_DELAY_MS  1500   // la pausa AVRCP fa in tempo a partire prima di staccare
+#define KEY_RESUME_MS      40000  // la riconnessione prova più telefoni da 12 s l'uno
+
+// Chiave tolta: il telefono va in pausa (come quando la radio lascia la nostra sorgente) e poco
+// dopo si stacca, così l'iPhone salva dove è parcheggiata l'auto; finché non torna la chiave la
+// scheda non è connettibile. Chiave inserita: riconnessione e, se l'avevamo fermata noi e la
+// radio è sul Blue&Me, la musica riparte. first = primo stato visto dall'avvio: niente pausa.
+static void key_changed(bool on, bool first)
 {
     bt_track_t t;
     bt_audio_get(&t);
+    int64_t now = now_ms();
     if (!on) {
-        bool playing = t.connected && t.play == BT_PLAY_PLAYING;
+        bool playing = !first && t.connected && t.play == BT_PLAY_PLAYING;
         ui_printf("[emu] chiave tolta%s\n", playing ? " -> pausa" : "");
         if (playing) {
             bt_audio_cmd(BT_CMD_PAUSE);
             s_paused_by_key = true;
         }
-    } else {
-        bool resume = s_paused_by_key && t.connected && s_st.radio_bm == 1;
-        ui_printf("[emu] chiave inserita%s\n", resume ? " -> play" : "");
-        if (resume) {
-            bt_audio_cmd(BT_CMD_PLAY);
-        }
+        s_park_at = now + (playing ? KEY_PARK_DELAY_MS : 0);
+        s_resume_until = 0;
+    } else if (!first) {
+        ui_printf("[emu] chiave inserita\n");
+        s_park_at = 0;
+        bt_audio_park(false);
+        s_resume_until = s_paused_by_key ? now + KEY_RESUME_MS : 0;
         s_paused_by_key = false;
+    }
+}
+
+// Nel ciclo del task: stacco rimandato (mai durante una chiamata o Siri) e play alla riconnessione
+static void key_poll(int64_t now)
+{
+    if (s_park_at && now >= s_park_at) {
+        hfp_state_t h;
+        hfp_get(&h);
+        if (h.call == HFP_CALL_IDLE && !h.vr) {
+            s_park_at = 0;
+            bt_audio_park(true);
+        }
+    }
+    if (s_resume_until) {
+        bt_track_t t;
+        bt_audio_get(&t);
+        if (now > s_resume_until) {
+            s_resume_until = 0;
+        } else if (t.connected && t.avrc && s_st.radio_bm == 1) {
+            s_resume_until = 0;
+            if (t.play != BT_PLAY_PLAYING) {
+                ui_printf("[emu] telefono di nuovo collegato -> play\n");
+                bt_audio_cmd(BT_CMD_PLAY);
+            }
+        }
     }
 }
 
@@ -220,9 +254,7 @@ static void on_status(const twai_message_t *m)
     if (m->data_length_code >= 3) {
         int key = (m->data[2] & BME_STATUS_KEY) != 0;
         if (key != s_key_on) {
-            if (s_key_on != -1) {
-                key_changed(key);  // al primo frame non si sa da dove si viene: niente comandi
-            }
+            key_changed(key, s_key_on == -1);
             s_key_on = key;
         }
     }
@@ -1244,6 +1276,7 @@ static void emu_task(void *arg)
             }
         }
         key_check_long(now);
+        key_poll(now);
         maybe_auto_sleep(now);
     }
 }

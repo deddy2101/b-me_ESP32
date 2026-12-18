@@ -69,6 +69,9 @@ esp_err_t bt_audio_hold(bt_cmd_t cmd, bool down);
 void bt_audio_set_volume(uint8_t volume);
 esp_err_t bt_audio_disconnect(void);
 esp_err_t bt_audio_connect_last(void);
+// Chiave tolta (on): stacca il telefono e resta non connettibile, così l'iPhone salva la posizione
+// dell'auto. Chiave inserita (off): di nuovo connettibile e riconnessione ai telefoni salvati.
+void bt_audio_park(bool on);
 // on: visibile per BT_DISCOVER_WINDOW_S secondi (poi solo i telefoni già accoppiati)
 void bt_audio_set_discoverable(bool on);
 void bt_audio_pair_mode(void);  // visibile per BT_DISCOVER_WINDOW_S s anche con un telefono collegato
