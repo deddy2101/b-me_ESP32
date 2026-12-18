@@ -195,7 +195,9 @@ static void evaluate(aec_t *a, uint32_t f_next)
         return;
     }
     int d = best * DEC;
-    if (!a->locked || abs(d - a->delay) > 2 * DEC) {
+    // Il picco oscilla di qualche campione da una valutazione all'altra: si riparte da zero solo
+    // se il ritardo esce dalla parte di filtro messa prima del picco (pre)
+    if (!a->locked || abs(d - a->delay) > a->pre) {
         a->locked = true;
         a->delay = d;
         a->dlo = d - a->pre > 0 ? d - a->pre : 0;

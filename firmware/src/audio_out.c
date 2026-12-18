@@ -74,6 +74,8 @@ static volatile bool s_aec_on = true;
 static aec_cfg_t s_aec_cfg = AEC_CFG_DEFAULT;
 static volatile uint32_t s_aec_us_max, s_aec_us_sum, s_aec_blocks;  // tempo di calcolo per blocco
 static volatile bool s_aec_nomem;
+static volatile uint32_t s_call_clip;          // campioni del microfono saturati in chiamata
+static volatile uint16_t s_call_mic_peak, s_call_ref_peak;  // picchi dall'ultima lettura
 
 static uint8_t ulaw_enc(int s)
 {
@@ -187,6 +189,8 @@ static void reader_task(void *arg)
             if (a > pk) pk = a > 32767 ? 32767 : a;
             if (call) {
                 mono[nm++] = (int16_t)v;
+                if (a >= 32000) s_call_clip++;
+                if (a > s_call_mic_peak) s_call_mic_peak = a > 32767 ? 32767 : a;
             }
             if (!rec) {
                 continue;
@@ -236,6 +240,15 @@ static void tx_write(const void *buf, size_t bytes)
     aec_t *aec = s_aec;
     if (aec) {
         aec_push_ref(aec, (const int16_t *)buf, bytes / FRAME_BYTES, 2);
+    }
+    if (s_call_mode) {
+        const int16_t *x = buf;
+        uint16_t pk = s_call_ref_peak;
+        for (size_t i = 0; i < bytes / 2; i += 2) {
+            int v = x[i] < 0 ? -x[i] : x[i];
+            if (v > pk) pk = v > 32767 ? 32767 : v;
+        }
+        s_call_ref_peak = pk;
     }
     size_t written;
     i2s_channel_write(s_tx, buf, bytes, &written, portMAX_DELAY);
@@ -599,6 +612,7 @@ void audio_in_get(audio_in_state_t *st)
 
 void audio_call_mode(bool on)
 {
+    s_call_clip = 0;
     s_call_rd = s_call_wr;
     s_call_drop = s_call_short = 0;
     s_call_mode = on;
@@ -649,6 +663,10 @@ void audio_aec_get(audio_aec_state_t *st)
     }
     st->us_max = s_aec_us_max;
     st->us_avg = s_aec_blocks ? s_aec_us_sum / s_aec_blocks : 0;
+    st->mic_clip = s_call_clip;
+    st->mic_peak = s_call_mic_peak;
+    st->ref_peak = s_call_ref_peak;
+    s_call_mic_peak = s_call_ref_peak = 0;
     st->block_us = (uint32_t)((uint64_t)(CHUNK_BYTES / FRAME_BYTES) * 1000000u / (s_rate ? s_rate : 1));
 }
 

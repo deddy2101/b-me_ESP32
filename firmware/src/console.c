@@ -494,6 +494,10 @@ static void call_status(void)
               ae.on ? "acceso" : "spento", ae.nomem ? " (RAM insufficiente in questa chiamata)" : "", ae.cfg.taps_ms,
               ae.cfg.max_delay_ms, (double)ae.cfg.mu, ae.cfg.far_thr, (unsigned long)esp_get_free_heap_size(),
               (unsigned long)esp_get_minimum_free_heap_size());
+    if (h.sco) {
+        ui_printf("[call] livelli dall'ultima lettura: microfono picco %u, casse picco %u; microfono saturato %lu campioni\n",
+                  ae.mic_peak, ae.ref_peak, (unsigned long)ae.mic_clip);
+    }
     if (ae.active) {
         ui_printf("[call] antieco: %s, ritardo %d campioni, eco -%.1f dB, picco %.1f, %s, relock %lu, reset %lu; "
                   "calcolo %lu us medi / %lu max su blocchi da %lu us\n",
