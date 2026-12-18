@@ -55,12 +55,13 @@ static const char *call_name(uint8_t c)
 
 // ---------------------------------------------------------------- soppressione dell'eco
 // La voce di chi chiama esce dalle casse e rientra nel microfono: senza niente la sente tornare.
-// Half-duplex semplice: mentre arriva voce dal telefono (e per hang_ms dopo, il tempo che il
+// La cancellazione vera la fa aec.c (in audio_out, prima della FIFO del microfono); qui resta il
+// soppressore del residuo, più leggero quando l'antieco ha già trovato l'eco. Half-duplex semplice: mentre arriva voce dal telefono (e per hang_ms dopo, il tempo che il
 // suono fa casse -> abitacolo -> microfono) il microfono viene attenuato di att_db. Se chi guida
 // parla più forte dell'eco prevista (livello del telefono * dt), il microfono resta aperto.
 // Il guadagno cambia per rampe, in fretta in giù e piano in su, per non fare click.
 
-static hfp_es_t s_es = {.on = true, .att_db = 30, .hang_ms = 250, .thr = 300, .dt = 0};
+static hfp_es_t s_es = {.on = true, .att_db = 30, .att_aec_db = 12, .hang_ms = 250, .thr = 300, .dt = 0};
 static volatile int32_t s_far_level;    // media del modulo dell'ultimo pacchetto ricevuto
 static volatile int64_t s_far_until_ms; // fino a qui il microfono resta attenuato
 static int32_t s_es_gain = 32768;       // guadagno attuale del microfono, Q15
@@ -99,7 +100,7 @@ static void es_near(int16_t *x, uint32_t n)
     if (s_es.on && esp_timer_get_time() / 1000 < s_far_until_ms) {
         bool talk = s_es.dt > 0 && mean_abs(x, n) > s_far_level * s_es.dt;  // parla anche chi guida
         if (!talk) {
-            target = db_to_q15(s_es.att_db);
+            target = db_to_q15(audio_aec_converged() ? s_es.att_aec_db : s_es.att_db);
             s_es_active_pkts++;
         }
     }

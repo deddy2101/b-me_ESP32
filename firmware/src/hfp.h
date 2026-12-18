@@ -64,6 +64,7 @@ void hfp_set_mic_gain(int boost_db, int pga_db);
 typedef struct {
     bool on;
     int att_db;    // attenuazione del microfono, a passi di 6 dB
+    int att_aec_db;  // attenuazione quando l'antieco (aec) ha già tolto l'eco
     int hang_ms;   // quanto resta attenuato dopo l'ultima voce dal telefono
     int thr;       // livello (media del modulo, 0..32767) oltre il quale il telefono "parla"
     int dt;        // doppio parlato: mic > telefono * dt lascia aperto; 0 = mai

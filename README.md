@@ -137,3 +137,9 @@ Test della codifica del testo sul PC (confronta con l'algoritmo di Montefoschi):
 ```sh
 gcc -Wall -Ifirmware/src -o /tmp/test_bme_text firmware/test/test_bme_text.c firmware/src/bme_text.c && /tmp/test_bme_text
 ```
+
+Cancellazione dell'eco (`firmware/src/aec.c`, C puro) con un eco simulato:
+
+```sh
+gcc -O2 -Wall -Ifirmware/src -o /tmp/test_aec firmware/test/test_aec.c firmware/src/aec.c -lm && /tmp/test_aec
+```

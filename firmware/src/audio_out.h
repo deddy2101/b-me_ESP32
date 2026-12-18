@@ -73,6 +73,21 @@ typedef struct {
 
 void audio_in_get(audio_in_state_t *st);
 
+// Cancellazione dell'eco in chiamata (aec.h)
+#include "aec.h"
+typedef struct {
+    bool on;            // abilitata (vale dalla prossima chiamata se si riaccende)
+    bool active;        // al lavoro in questa chiamata
+    bool nomem;         // non c'era RAM
+    aec_cfg_t cfg;
+    aec_stats_t stats;
+    uint32_t us_max, us_avg, block_us;  // tempo di calcolo per blocco del microfono, durata del blocco
+} audio_aec_state_t;
+void audio_aec_set(bool on);
+void audio_aec_config(const aec_cfg_t *cfg);
+void audio_aec_get(audio_aec_state_t *st);
+bool audio_aec_converged(void);  // ritardo trovato ed eco giù di almeno 10 dB
+
 // Chiamata (hfp.c): buffer corto in uscita e microfono (canale sinistro) in una FIFO mono.
 // La frequenza dell'I2S la cambia chi chiama (audio_out_set_rate), il microfono lo accende wm8960_set_mic.
 void audio_call_mode(bool on);

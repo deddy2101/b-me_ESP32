@@ -68,3 +68,11 @@ Il quadro tiene fisso il nostro testo e blocca trip/menu: mandarlo solo quando c
   con `emu on` **e** il CAN in `normal`; di default è spento.
 - La codifica del testo (`bme_text.c`) è C puro: dopo una modifica eseguire il test sul PC
   `firmware/test/test_bme_text.c` (comando nel README).
+
+## Vivavoce: antieco
+
+- `aec.c` (C puro, test `firmware/test/test_aec.c`, comando nel README): riferimento = campioni
+  scritti sull'I2S (`tx_write` in `audio_out.c`), NLMS nel task del microfono; il ritardo lo trova
+  da solo a ogni chiamata (correlazione decimata). Dopo, in `hfp.c`, il soppressore del residuo.
+- Il microfono non deve saturare: con il segnale tagliato l'antieco rende poco (`call mic`).
+- Regolazioni da console: `call aec ...`, `call es ...`; stato con `call` (ERLE, ritardo, tempo di calcolo).

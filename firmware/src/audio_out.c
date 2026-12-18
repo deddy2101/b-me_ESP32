@@ -1,6 +1,8 @@
 // Da dummyEarPods/fw-bt (deddy2101). Aggiunti per il cruscotto: tono di prova, muto, livelli di picco.
 #include "audio_out.h"
 
+#include "aec.h"
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,6 +11,8 @@
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/ringbuf.h"
 #include "freertos/task.h"
@@ -61,6 +65,15 @@ static volatile uint32_t s_call_wr, s_call_rd;
 static volatile bool s_call_mode;
 static volatile uint32_t s_call_drop, s_call_short;
 static int phase;                      // 0..s_decim-1 dentro il campione in riproduzione
+
+// Cancellazione dell'eco in chiamata (aec.h): creata dal task di ingresso all'inizio della
+// chiamata, il task di uscita ci scrive il riferimento. I due task stanno sul core 1 e l'uscita ha
+// priorità più alta: quando l'ingresso libera la struttura l'uscita non è a metà di una scrittura.
+static aec_t *volatile s_aec;
+static volatile bool s_aec_on = true;
+static aec_cfg_t s_aec_cfg = AEC_CFG_DEFAULT;
+static volatile uint32_t s_aec_us_max, s_aec_us_sum, s_aec_blocks;  // tempo di calcolo per blocco
+static volatile bool s_aec_nomem;
 
 static uint8_t ulaw_enc(int s)
 {
@@ -144,18 +157,36 @@ static void reader_task(void *arg)
             acc = 0;
         }
         bool call = s_call_mode;
+        aec_t *aec = s_aec;
+        if (call && !aec && s_aec_on && !s_aec_nomem) {
+            aec_cfg_t cfg = s_aec_cfg;
+            aec = aec_create((int)s_rate, &cfg);
+            if (aec) {
+                s_aec_us_max = s_aec_us_sum = s_aec_blocks = 0;
+                s_aec = aec;
+                ESP_LOGI(TAG, "antieco a %lu Hz: %u byte, heap libero %lu", (unsigned long)s_rate,
+                         (unsigned)aec_mem_bytes((int)s_rate, &cfg), (unsigned long)esp_get_free_heap_size());
+            } else {
+                s_aec_nomem = true;  // niente RAM: per questa chiamata si va senza
+                ESP_LOGW(TAG, "antieco: RAM insufficiente (%u byte, heap libero %lu)",
+                         (unsigned)aec_mem_bytes((int)s_rate, &cfg), (unsigned long)esp_get_free_heap_size());
+            }
+        } else if (aec && (!call || !s_aec_on)) {
+            s_aec = NULL;
+            aec_destroy(aec);
+            aec = NULL;
+        }
+        if (!call) {
+            s_aec_nomem = false;
+        }
+        static int16_t mono[CHUNK_BYTES / 4];
+        size_t nm = 0;
         for (size_t i = 0; i + 1 < n; i += 2) {
             int v = in[i];  // sinistro (DATSEL=01 lo mette su entrambi gli slot)
             int a = v < 0 ? -v : v;
             if (a > pk) pk = a > 32767 ? 32767 : a;
             if (call) {
-                uint32_t wr = s_call_wr;
-                if (wr - s_call_rd < CALL_FIFO_MAX_FILL) {
-                    s_call_fifo[wr % CALL_FIFO] = (int16_t)v;
-                    s_call_wr = wr + 1;
-                } else {
-                    s_call_drop++;
-                }
+                mono[nm++] = (int16_t)v;
             }
             if (!rec) {
                 continue;
@@ -177,7 +208,37 @@ static void reader_task(void *arg)
             }
         }
         s_mic_peak = pk;
+        if (call && nm) {
+            if (aec) {
+                int64_t t0 = esp_timer_get_time();
+                aec_process(aec, mono, nm);
+                uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
+                if (us > s_aec_us_max) s_aec_us_max = us;
+                s_aec_us_sum += us;
+                s_aec_blocks++;
+            }
+            for (size_t i = 0; i < nm; i++) {
+                uint32_t wr = s_call_wr;
+                if (wr - s_call_rd < CALL_FIFO_MAX_FILL) {
+                    s_call_fifo[wr % CALL_FIFO] = mono[i];
+                    s_call_wr = wr + 1;
+                } else {
+                    s_call_drop++;
+                }
+            }
+        }
     }
+}
+
+// Ogni campione verso l'I2S passa di qui: in chiamata diventa anche il riferimento dell'antieco
+static void tx_write(const void *buf, size_t bytes)
+{
+    aec_t *aec = s_aec;
+    if (aec) {
+        aec_push_ref(aec, (const int16_t *)buf, bytes / FRAME_BYTES, 2);
+    }
+    size_t written;
+    i2s_channel_write(s_tx, buf, bytes, &written, portMAX_DELAY);
 }
 
 static void measure(const int16_t *samples, size_t n)
@@ -231,6 +292,10 @@ static void reconfigure_clock(void)
     ESP_ERROR_CHECK(i2s_channel_reconfig_std_clock(s_rx, &clk));
     ESP_ERROR_CHECK(i2s_channel_enable(s_rx));
     ESP_ERROR_CHECK(i2s_channel_enable(s_tx));
+    aec_t *aec = s_aec;
+    if (aec) {
+        aec_resync(aec);  // il flusso è ripartito: lo scarto tra uscita e ingresso è cambiato
+    }
     ESP_LOGI(TAG, "I2S a %lu Hz", (unsigned long)rate);
 }
 
@@ -251,7 +316,6 @@ static void writer_task(void *arg)
     static uint8_t silence[CHUNK_BYTES];
     static int16_t tone[CHUNK_BYTES / 2];
     bool playing = false;
-    size_t written;
 
     for (;;) {
         s_playing = playing;
@@ -264,7 +328,7 @@ static void writer_task(void *arg)
                 memset(tone, 0, sizeof(tone));
             }
             measure(tone, CHUNK_BYTES / 2);
-            i2s_channel_write(s_tx, tone, CHUNK_BYTES, &written, portMAX_DELAY);
+            tx_write(tone, CHUNK_BYTES);
             continue;
         }
         if (s_tone_hz) {
@@ -276,7 +340,7 @@ static void writer_task(void *arg)
                 memset(tone, 0, sizeof(tone));
             }
             measure(tone, CHUNK_BYTES / 2);
-            i2s_channel_write(s_tx, tone, CHUNK_BYTES, &written, portMAX_DELAY);
+            tx_write(tone, CHUNK_BYTES);
             continue;
         }
         if (s_reconfig) {
@@ -308,7 +372,7 @@ static void writer_task(void *arg)
                     memset(data, 0, n);
                 }
                 measure((const int16_t *)data, n / 2);
-                i2s_channel_write(s_tx, data, n, &written, portMAX_DELAY);
+                tx_write(data, n);
                 vRingbufferReturnItem(s_ring, data);
                 continue;
             }
@@ -320,7 +384,7 @@ static void writer_task(void *arg)
             playing = false;
         }
         // Silenzio: il write blocca sul DMA, quindi scandisce il tempo
-        i2s_channel_write(s_tx, silence, sizeof(silence), &written, portMAX_DELAY);
+        tx_write(silence, sizeof(silence));
     }
 }
 
@@ -560,4 +624,41 @@ void audio_call_stats(uint32_t *dropped, uint32_t *short_reads)
 {
     *dropped = s_call_drop;
     *short_reads = s_call_short;
+}
+
+void audio_aec_set(bool on)
+{
+    s_aec_on = on;
+}
+
+void audio_aec_config(const aec_cfg_t *cfg)
+{
+    s_aec_cfg = *cfg;  // vale dalla prossima chiamata
+}
+
+void audio_aec_get(audio_aec_state_t *st)
+{
+    memset(st, 0, sizeof(*st));
+    st->on = s_aec_on;
+    st->cfg = s_aec_cfg;
+    st->nomem = s_aec_nomem;
+    aec_t *aec = s_aec;
+    if (aec) {
+        st->active = true;
+        aec_get_stats(aec, &st->stats);
+    }
+    st->us_max = s_aec_us_max;
+    st->us_avg = s_aec_blocks ? s_aec_us_sum / s_aec_blocks : 0;
+    st->block_us = (uint32_t)((uint64_t)(CHUNK_BYTES / FRAME_BYTES) * 1000000u / (s_rate ? s_rate : 1));
+}
+
+bool audio_aec_converged(void)
+{
+    aec_t *aec = s_aec;
+    if (!aec) {
+        return false;
+    }
+    aec_stats_t st;
+    aec_get_stats(aec, &st);
+    return st.locked && st.erle_db > 10.0f;
 }

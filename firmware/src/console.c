@@ -124,7 +124,8 @@ static void cmd_help(void)
         "#  call dial <numero> | call redial | call siri on|off\n"
         "#  call audio car|phone   audio della chiamata sull'auto o sul telefono\n"
         "#  call mic <boost> <pga> | call vol <0-15>   microfono in chiamata / volume verso il telefono\n"
-        "#  call es on|off | call es <att dB> [hang ms] [soglia] [dt]   antieco: mic attenuato mentre parla chi chiama\n"
+        "#  call aec on|off | call aec taps|delay|mu|thr <valore>   cancellazione dell'eco (dalla prossima chiamata)\n"
+        "#  call es on|off | call es <att dB> [hang ms] [soglia] [dt]   soppressore del residuo: mic attenuato mentre parla chi chiama\n"
         "#  audio                  buffer, picchi, tono\n"
         "#  audio tone <Hz> [dBFS] [l|r|lr] | audio tone off   tono di prova al posto della musica\n"
         "#  audio mute on|off      silenzio verso il DAC\n"
@@ -483,8 +484,22 @@ static void call_status(void)
     hfp_es_t es;
     uint32_t act;
     hfp_es_get(&es, &act);
-    ui_printf("[call] antieco %s: -%d dB, hang %d ms, soglia %d, doppio parlato %d; pacchetti attenuati %lu\n",
-              es.on ? "acceso" : "spento", es.att_db, es.hang_ms, es.thr, es.dt, (unsigned long)act);
+    ui_printf("[call] soppressore %s: -%d dB (-%d dB con l'antieco agganciato), hang %d ms, soglia %d, doppio parlato %d; "
+              "pacchetti attenuati %lu\n",
+              es.on ? "acceso" : "spento", es.att_db, es.att_aec_db, es.hang_ms, es.thr, es.dt, (unsigned long)act);
+    audio_aec_state_t ae;
+    audio_aec_get(&ae);
+    ui_printf("[call] antieco %s%s: filtro %d ms, ritardo cercato fino a %d ms, mu %.2f, soglia %d\n",
+              ae.on ? "acceso" : "spento", ae.nomem ? " (RAM insufficiente in questa chiamata)" : "", ae.cfg.taps_ms,
+              ae.cfg.max_delay_ms, (double)ae.cfg.mu, ae.cfg.far_thr);
+    if (ae.active) {
+        ui_printf("[call] antieco: %s, ritardo %d campioni, eco -%.1f dB, picco %.1f, %s, relock %lu, reset %lu; "
+                  "calcolo %lu us medi / %lu max su blocchi da %lu us\n",
+                  !ae.stats.synced ? "allineamento" : ae.stats.locked ? "agganciato" : "cerca il ritardo", ae.stats.delay,
+                  (double)ae.stats.erle_db, (double)ae.stats.peak_ratio, ae.stats.dt ? "parlano tutti e due" : "-",
+                  (unsigned long)ae.stats.relocks, (unsigned long)ae.stats.resets, (unsigned long)ae.us_avg,
+                  (unsigned long)ae.us_max, (unsigned long)ae.block_us);
+    }
 }
 
 static void cmd_call(int argc, char **argv)
@@ -503,6 +518,34 @@ static void cmd_call(int argc, char **argv)
     else if (!strcmp(a, "audio") && argc >= 3) err = hfp_audio(!strcmp(argv[2], "car") || on_arg(argv[2]));
     else if (!strcmp(a, "mic") && argc >= 4) hfp_set_mic_gain(atoi(argv[2]), atoi(argv[3]));
     else if (!strcmp(a, "vol") && argc >= 3) err = hfp_set_volume(atoi(argv[2]));
+    else if (!strcmp(a, "aec") && argc >= 3) {
+        audio_aec_state_t ae;
+        audio_aec_get(&ae);
+        aec_cfg_t cfg = ae.cfg;
+        const char *k = argv[2];
+        if (!strcmp(k, "on") || !strcmp(k, "off")) {
+            audio_aec_set(!strcmp(k, "on"));
+        } else if (argc >= 4 && !strcmp(k, "taps")) {
+            cfg.taps_ms = atoi(argv[3]);
+        } else if (argc >= 4 && !strcmp(k, "delay")) {
+            cfg.max_delay_ms = atoi(argv[3]);
+        } else if (argc >= 4 && !strcmp(k, "mu")) {
+            cfg.mu = strtof(argv[3], NULL);
+        } else if (argc >= 4 && !strcmp(k, "thr")) {
+            cfg.far_thr = atoi(argv[3]);
+        } else {
+            ui_printf("# call aec on|off | call aec taps <ms> | delay <ms> | mu <0-1> | thr <livello>  (dalla prossima chiamata)\n");
+            return;
+        }
+        if (cfg.taps_ms < 2) cfg.taps_ms = 2;
+        if (cfg.taps_ms > 64) cfg.taps_ms = 64;
+        if (cfg.max_delay_ms < 0) cfg.max_delay_ms = 0;
+        if (cfg.max_delay_ms > 200) cfg.max_delay_ms = 200;
+        if (!(cfg.mu > 0.0f && cfg.mu <= 1.0f)) cfg.mu = 0.3f;
+        audio_aec_config(&cfg);
+        call_status();
+        return;
+    }
     else if (!strcmp(a, "es") && argc >= 3) {
         hfp_es_t es;
         hfp_es_get(&es, NULL);
